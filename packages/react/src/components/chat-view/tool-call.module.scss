@@ -71,6 +71,40 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  &__subagent-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--acp-radius-xs);
+    background: color-mix(in srgb, var(--acp-color-accent) 16%, transparent);
+    color: var(--acp-color-accent);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    flex-shrink: 0;
+  }
+
+  &__status-text {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--acp-color-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  &__preview {
+    padding: 6px 14px 8px;
+    color: var(--acp-color-text-secondary);
+    font-size: 11.5px;
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border-top: 1px solid var(--acp-color-border-subtle);
+    background: var(--acp-color-bg-primary);
+  }
 
   &__chevron {
     display: flex;

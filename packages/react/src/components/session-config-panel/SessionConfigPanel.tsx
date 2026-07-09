@@ -1,5 +1,6 @@
 import { useSessionConfigOptions } from '../../hooks/useSession';
 import { useAcpContext } from '../../context/AcpContext';
+import { useAcpStore } from '../../hooks/useAcpStore';
 import { setSessionConfigOption, acpStore } from '@acp-components/core';
 import type { SessionId, SessionConfigOption, SessionConfigSelectOptions, SessionConfigSelectGroup } from '@acp-components/core';
 import { Select } from '../select';
@@ -27,6 +28,19 @@ function mapOptions(options: SessionConfigSelectOptions): (SelectOption | Select
 export function SessionConfigPanel({ sessionId }: SessionConfigPanelProps) {
   const configOptions = useSessionConfigOptions(sessionId);
   const { getClient } = useAcpContext();
+  // Owning agent label — read reactively so the control row always shows which
+  // agent owns the active session alongside its model/mode/thinking options.
+  const agentLabel = useAcpStore((s) => {
+    if (!sessionId) return null;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(sessionId);
+      if (meta) {
+        const agent = s.agents.get(meta.agentId);
+        return agent?.agentInfo?.title ?? agent?.name ?? null;
+      }
+    }
+    return null;
+  });
 
   if (!sessionId || configOptions.length === 0) return null;
 
@@ -45,6 +59,25 @@ export function SessionConfigPanel({ sessionId }: SessionConfigPanelProps) {
 
   return (
     <div className={styles.acpSessionConfigPanel}>
+      {agentLabel && (
+        <span
+          title={agentLabel}
+          style={{
+            fontSize: '12px',
+            fontWeight: 600,
+            color: 'var(--acp-color-text-secondary)',
+            maxWidth: '180px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+            paddingRight: '8px',
+            borderRight: '1px solid var(--acp-color-border-subtle)',
+          }}
+        >
+          {agentLabel}
+        </span>
+      )}
       {configOptions.map((opt: SessionConfigOption) => (
         <div key={opt.id} className={styles.acpSessionConfigItem}>
           {opt.type === 'boolean' ? (

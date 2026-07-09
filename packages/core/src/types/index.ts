@@ -41,11 +41,32 @@ export interface Message {
   parts: MessagePart[];
   timestamp: number;
   stopReason?: StopReason;
+  /**
+   * Delivery state for user-authored messages. Absent (treated as sent) for
+   * legacy/agent messages and for prompts that reached a valid session.
+   * `'failed'` marks a user message whose prompt never reached a valid session
+   * (e.g. session-not-found after a reconnect) so the UI can offer retry and
+   * the input is not silently treated as delivered.
+   */
+  delivery?: 'failed';
 }
 
 export interface ToolCallState extends ToolCall {
   /** UI-only expanded state — not sent over the wire */
   expanded?: boolean;
+  /**
+   * Typed source tool name — the canonical identity of the tool that produced
+   * this call (e.g. the GJC tool name). Bridged from the ACP update's
+   * `_meta.gjcToolName` by the provider so subagent detection is keyed on a
+   * typed field and NEVER relies on parsing the human-readable `title`.
+   */
+  sourceToolName?: string;
+  /**
+   * Optional typed source tool kind hint (e.g. a GJC-specific kind). Bridged from
+   * `_meta.gjcToolKind` by the provider. Distinct from the protocol-level
+   * `kind` (ToolKind), which is agent-reported and coarse-grained.
+   */
+  sourceToolKind?: string;
 }
 
 export interface Session extends SessionInfo {
@@ -64,6 +85,54 @@ export type TransportConfig =
   | { type: 'websocket'; url: string }
   | { type: 'custom'; transport: AcpTransport };
 
+/**
+ * Lifecycle / recovery status for a session, sufficient for the UI to render
+ * disabled reasons and distinguish a live-loaded session from one that is
+ * mid-load, recovering after a reconnect, expired (gone on the agent), or
+ * unavailable/unverified.
+ *
+ * - `loaded`      — loaded into the client and active in the agent.
+ * - `loading`     — a load is in progress.
+ * - `recovering`  — a transient failure occurred and a capability-safe
+ *                   reconciliation (load/resume/list) is being attempted.
+ * - `unverified`  — known locally but NOT confirmed against the agent: either
+ *                   discovered via `session/list` but not loaded, or preserved
+ *                   across a transient failure (agent/list unreachable) so the
+ *                   shell survives a server restart without faking success.
+ * - `expired`     — confirmed gone on the agent (session-not-found, or absent
+ *                   from a complete `session/list`). Local metadata is retained
+ *                   for recovery but the session is not usable as-is.
+ * - `unavailable` — reachable but unusable: a session operation failed with a
+ *                   non-not-found error, or the agent is temporarily down.
+ */
+export type SessionStatus = 'loaded' | 'loading' | 'recovering' | 'unverified' | 'expired' | 'unavailable';
+
+/**
+ * Derived, UI-facing activity for a session — a pure function of lifecycle
+ * status, connection status, streaming, pending permissions, and active tool
+ * calls (see `deriveSessionActivity`).
+ *
+ * Lifecycle/connection states (`failed`, `expired`, `unavailable`, `recovering`,
+ * `loading`, `disconnected`, `reconnecting`, `unverified`) always take
+ * precedence over activity states and NEVER degrade to `idle`: a session that
+ * is mid-load, disconnected, or unverified is never reported as idle even when
+ * no tool is running and the agent is not streaming.
+ */
+export type SessionActivity =
+  | 'idle'
+  | 'responding'
+  | 'running_tool'
+  | 'running_subagent'
+  | 'waiting_permission'
+  | 'loading'
+  | 'recovering'
+  | 'unverified'
+  | 'expired'
+  | 'unavailable'
+  | 'disconnected'
+  | 'reconnecting'
+  | 'failed';
+
 export interface SessionMeta {
   id: SessionId;
   title?: string;
@@ -71,6 +140,43 @@ export interface SessionMeta {
   updatedAt?: string;
   agentId: string;
   loaded: boolean;
+  /** Recovery/lifecycle status. See {@link SessionStatus}. */
+  status?: SessionStatus;
+  /**
+   * Human-readable reason the session is currently unusable/disabled (e.g.
+   * "session/resume not supported by agent" or the backend error message).
+   * Cleared whenever the session becomes usable again.
+   */
+  disabledReason?: string;
+  /**
+   * Undelivered prompt payload preserved across a transient failure (e.g.
+   * session-not-found after a WS/backend reconnect) so the UI can retry
+   * without losing the user's input. Cleared once a prompt reaches a valid
+   * session.
+   */
+  pendingPrompt?: ContentBlock[];
+  /**
+   * Prompt payload that has already been submitted to the agent and is awaiting
+   * completion. Persisted across browser reloads so the UI can reconnect to the
+   * still-running ACP session instead of making the work appear stopped.
+   */
+  inFlightPrompt?: ContentBlock[];
+  /**
+   * True while a backend-originated permission request for this session is
+   * awaiting a user decision. Connected to provider state so a dialog can
+   * render; cleared once the request is resolved/denied.
+   */
+  hasPendingPermission?: boolean;
+  /**
+   * Server-reported "is this session actively running" flag, bridged from the
+   * ACP `SessionInfo._meta.running` (and legacy `gjcRunning`) extensibility
+   * key by the store's session-list reconciliation. Populated for sessions
+   * discovered via `session/list` (including ones not yet loaded locally), so
+   * the UI / active-session derivation can favour a still-running session after
+   * a reconnect or app reload WITHOUT inventing a new ACP protocol field.
+   * `undefined` when the agent did not report it.
+   */
+  running?: boolean;
 }
 
 export interface AgentConfig {

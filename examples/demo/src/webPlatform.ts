@@ -17,7 +17,7 @@ import type {
 //
 // Capabilities the browser cannot back natively fall back to browser APIs:
 //   - directory picker  → window.prompt (user confirms keeping this)
-//   - workspace cache   → storage('workspaces') (localStorage-backed)
+//   - UI preference hints → demo storage (localStorage-backed), never ACP truth
 //   - updater / restart / exportLogs → unsupported (omitted)
 // ---------------------------------------------------------------------------
 
@@ -151,10 +151,111 @@ function createLocalStorageStorage(name: string): PlatformStorage {
 }
 
 // ---------------------------------------------------------------------------
+// Demo persistence (localStorage-backed, frontend-only)
+//
+// Browser-local storage holds ONLY non-authoritative UI preferences: the folder
+// picker's last-browsed directory (i18n/theme live in their own slices).
+// ACP-derived state (workspaces/sessions/active-session/in-flight prompt) is
+// seeded fresh from the server/ACP at boot and is never persisted to or restored
+// from here, so a stale cache can never diverge from the server's source of
+// truth.
+// ---------------------------------------------------------------------------
+
+export const demoStorage: PlatformStorage = createLocalStorageStorage('demo');
+
+export const DEMO_STORAGE_KEYS = {
+  /** Last directory the folder picker had open; used to resume there on reopen. */
+  lastFolder: 'folderPicker.lastCwd',
+} as const;
+
+// ---------------------------------------------------------------------------
+// Legacy ACP-storage cleanup
+//
+// Workspaces/sessions/active-session/in-flight prompt used to be mirrored to
+// localStorage (by PlatformWorkspacesAuto under storage('workspaces') and by the
+// folder picker's savedWorkspaces cache) so the demo survived without the Go
+// server. With the server now authoritative those mirrors are stale and must
+// never be re-seeded into the store. cleanupLegacyAcpStorage() runs once at
+// boot and deletes every ACP-derived key while preserving frontend-only prefs.
+// ---------------------------------------------------------------------------
+
+// Keys previously written under the `workspaces` storage slice plus the demo's
+// saved-workspace mirror. Listed explicitly so future legit keys under the same
+// prefix are not swept up.
+const LEGACY_ACP_STORAGE_KEYS: readonly string[] = [
+  'acp:workspaces:workspaces',
+  'acp:workspaces:sessions',
+  'acp:workspaces:activeSessionId',
+  'acp:demo:folderPicker.savedWorkspaces',
+];
+
+// Defensive patterns for historical/standalone keys that may have existed under
+// other prefixes (e.g. a sessions slice or a standalone in-flight prompt marker).
+const LEGACY_ACP_STORAGE_PATTERNS: readonly RegExp[] = [
+  /^acp:sessions:/,
+  /^acp:[^:]+:inFlightPrompt$/,
+];
+
+// Frontend-only preferences that must survive the sweep.
+const PRESERVED_LOCAL_KEYS: ReadonlySet<string> = new Set([
+  'acp:demo:folderPicker.lastCwd',
+]);
+
+/**
+ * Remove legacy browser-local mirrors of ACP-derived state. Idempotent and safe
+ * to call repeatedly (removeItem on an absent key is a no-op). Never throws — a
+ * missing/unavailable localStorage is silently ignored.
+ */
+export function cleanupLegacyAcpStorage(): void {
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || PRESERVED_LOCAL_KEYS.has(key)) continue;
+      if (
+        LEGACY_ACP_STORAGE_KEYS.includes(key) ||
+        LEGACY_ACP_STORAGE_PATTERNS.some((re) => re.test(key))
+      ) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) localStorage.removeItem(key);
+  } catch {
+    /* localStorage unavailable — nothing to clean */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Folder-picker wizard bridge
+//
+// The React <FolderPickerWizard> (mounted in main.tsx) registers itself here as
+// the directory-picker implementation. `openFilePicker` delegates to it when
+// registered, so the prompt fallback only runs before the wizard mounts (or if
+// it is absent). This keeps the Platform object — which is plain JS created
+// outside React — able to surface a React-backed modal picker.
+// ---------------------------------------------------------------------------
+
+export type FolderPickerHandler = (opts?: {
+  directory?: boolean;
+  title?: string;
+}) => Promise<string | null>;
+
+let folderPickerHandler: FolderPickerHandler | null = null;
+
+/** Register (or clear) the wizard-backed directory picker used by openFilePicker. */
+export function setWebFolderPickerHandler(handler: FolderPickerHandler | null): void {
+  folderPickerHandler = handler;
+}
+
+// ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
 
-export function createWebPlatform(): Platform {
+export interface WebPlatformOptions {
+  openAgentSettings?: () => void;
+}
+
+export function createWebPlatform(options: WebPlatformOptions = {}): Platform {
   return {
     platform: 'web',
     os: undefined,
@@ -171,13 +272,27 @@ export function createWebPlatform(): Platform {
         window.open(url, '_blank', 'noopener,noreferrer');
       },
       openFilePicker: async (opts?: { directory?: boolean; title?: string }) => {
-        // Browsers have no native file/directory picker; fall back to a text
-        // prompt. (The `directory` flag is accepted for interface conformance
-        // but a prompt cannot distinguish — the demo only picks directories.)
-        void opts;
+        // Delegate to the wizard-backed folder browser when one is mounted
+        // (see <FolderPickerWizard>). Before it mounts, or if it errors, fall
+        // back to a text prompt so the platform contract is always satisfied.
+        if (folderPickerHandler) {
+          try {
+            return await folderPickerHandler(opts);
+          } catch {
+            /* wizard errored → fall through to prompt */
+          }
+        }
         const path = window.prompt('Enter project directory path:', '');
         return path?.trim() || null;
       },
+      openWorkspacePicker: async () => {
+        if (folderPickerHandler) {
+          return folderPickerHandler({ directory: true, title: 'Choose workspace folder' });
+        }
+        const path = window.prompt('Enter project directory path:', '');
+        return path?.trim() || null;
+      },
+      ...(options.openAgentSettings ? { openAgentSettings: options.openAgentSettings } : {}),
       notify: async (title: string, description?: string) => {
         // Best-effort web notification; silently no-op if disallowed.
         try {

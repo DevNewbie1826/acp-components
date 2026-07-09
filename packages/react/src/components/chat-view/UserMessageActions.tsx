@@ -6,13 +6,16 @@ import styles from './user-message.module.scss';
 
 export interface UserMessageActionsProps {
   textContent: string;
-  onEdit: (text: string) => void;
+  onEdit?: (text: string) => void;
+  supportsEdit?: boolean;
 }
 
-export function UserMessageActions({ textContent, onEdit }: UserMessageActionsProps) {
+export function UserMessageActions({ textContent, onEdit, supportsEdit = false }: UserMessageActionsProps) {
   const [copied, setCopied] = useState(false);
   const { t } = useI18n();
   const { clipboard } = usePlatform();
+  const editSupported = supportsEdit && !!onEdit;
+  const editTitle = editSupported ? t('userMessage.edit') : t('userMessage.editUnsupported');
 
   useEffect(() => {
     if (!copied) return;
@@ -33,12 +36,14 @@ export function UserMessageActions({ textContent, onEdit }: UserMessageActionsPr
   }, [textContent, clipboard]);
 
   const handleEdit = useCallback(() => {
+    if (!editSupported || !onEdit) return;
     onEdit(textContent);
-  }, [textContent, onEdit]);
+  }, [textContent, onEdit, editSupported]);
 
   return (
     <div className={styles.acpUserMessageActions}>
       <button
+        type="button"
         className={`${styles.acpUserMessageActionBtn} ${copied ? styles.acpUserMessageActionBtnCopied : ''}`}
         onClick={handleCopy}
         aria-label={t('userMessage.copy')}
@@ -47,10 +52,13 @@ export function UserMessageActions({ textContent, onEdit }: UserMessageActionsPr
         {copied ? <CheckOutlined /> : <CopyOutlined />}
       </button>
       <button
+        type="button"
         className={styles.acpUserMessageActionBtn}
         onClick={handleEdit}
-        aria-label={t('userMessage.edit')}
-        title={t('userMessage.edit')}
+        disabled={!editSupported}
+        aria-disabled={!editSupported}
+        aria-label={editTitle}
+        title={editTitle}
       >
         <EditOutlined />
       </button>

@@ -10,11 +10,11 @@ import { acpStore, findWorkspaceBySession } from '@acp-components/core';
  * Workspace **runtime state** (the `workspaces` Map, and its invariants with
  * sessions/agents — e.g. `removeWorkspace` clears the active session,
  * `removeAgent` prunes that agent's sessions from every workspace) lives in
- * `acpStore` (core). Workspace **persistence** (load/save to
- * `platform.storage('workspaces')`) lives in `PlatformWorkspacesAuto`
- * (Platform layer). This hook is only the React-facing read/operate entry; it
- * deliberately carries no native capability and is therefore orthogonal to
- * `usePlatform()` and `AcpContext` (agent connection state).
+ * `acpStore` (core). Workspace **source-of-truth hydration** is host-owned:
+ * the web demo loads `/api/workspaces` at boot, then session state is reconciled
+ * from ACP `session/list`. `PlatformWorkspacesAuto` is intentionally a
+ * compatibility no-op for ACP-derived state, so this hook carries no native
+ * storage capability and stays orthogonal to `usePlatform()` and `AcpContext`.
  */
 export function useWorkspaces() {
   const workspaces = useAcpStore(

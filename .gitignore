@@ -7,3 +7,4 @@ examples/tauri/src-tauri/target
 .bitfun/
 .claude
 .agents
+.gjc/

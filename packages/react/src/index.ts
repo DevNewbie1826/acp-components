@@ -47,8 +47,8 @@ export type { DiffViewProps } from './components/diff-view/DiffView';
 export { PermissionDialog } from './components/permission-dialog';
 export type { PermissionDialogProps } from './components/permission-dialog/PermissionDialog';
 export { LoginDialog } from './components/login-dialog';
-export { ConnectionStatus, UsageBar } from './components/status-bar';
-export type { UsageBarProps } from './components/status-bar/UsageBar';
+export { ConnectionStatus, UsageBar, SessionStatusBar } from './components/status-bar';
+export type { UsageBarProps, SessionStatusBarProps } from './components/status-bar';
 export { SessionConfigPanel } from './components/session-config-panel';
 export type { SessionConfigPanelProps } from './components/session-config-panel/SessionConfigPanel';
 export { Select } from './components/select';
@@ -71,6 +71,13 @@ export type {
   DropdownSubmenuProps,
   DropdownSubmenuItemProps,
 } from './components/dropdown';
+export { ActionButton, DialogSurface } from './components/ui';
+export type {
+  ActionButtonProps,
+  ActionButtonSize,
+  ActionButtonVariant,
+  DialogSurfaceProps,
+} from './components/ui';
 
 // Re-export hooks (now defined locally)
 export { useAcpProvider } from './hooks/useAcpProvider';
@@ -79,6 +86,9 @@ export { useSessionStore } from './hooks/useSessionStore';
 export { useSessions } from './hooks/useSessions';
 export { useWorkspaces } from './hooks/useWorkspaces';
 export { useSessionMessages, useSessionIsStreaming, useSessionPlan, useSessionAvailableCommands, useSessionPendingToolCalls, useSessionPendingPermissions, useSessionConfigOptions, useSessionUsage } from './hooks/useSession';
+export { useSessionActivity } from './hooks/useSessionActivity';
+export { useAgentNotices } from './hooks/useAgentNotices';
+export type { SessionActivityResult } from './hooks/useSessionActivity';
 export { usePrompt } from './hooks/usePrompt';
 export { useToolCalls } from './hooks/useToolCalls';
 export { usePermission } from './hooks/usePermission';
@@ -89,7 +99,7 @@ export { useFileViewer } from './hooks/useFileViewer';
 export type { OpenFileEntry, UseFileViewerReturn } from './hooks/useFileViewer';
 export { useSkills } from './hooks/useSkills';
 export type { UseSkillsReturn } from './hooks/useSkills';
-export { loadWorkspaces, saveWorkspaces } from './components/platform/PlatformWorkspacesAuto';
+export { loadWorkspaces, saveWorkspaces, loadSessions, saveSessions } from './components/platform/PlatformWorkspacesAuto';
 export { useResizable } from './hooks/useResizable';
 export type { UseResizableOptions, UseResizableReturn } from './hooks/useResizable';
 export { AcpContext, useAcpContext } from './context/AcpContext';

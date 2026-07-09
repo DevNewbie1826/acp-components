@@ -1,22 +1,39 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { CloseOutlined, DeleteOutlined, ForkOutlined, MessageOutlined, FolderOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
-import { useStore } from 'zustand/react';
-import { sessionStore } from '@acp-components/core';
+import { useCallback, useMemo, useState, type CSSProperties } from 'react';
+import { ClearOutlined, DeleteOutlined, ForkOutlined, MessageOutlined, FolderOutlined, MoreOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
 import { useSessions } from '../../hooks/useSessions';
 import { useAcpStore } from '../../hooks/useAcpStore';
+import { useSessionActivity } from '../../hooks/useSessionActivity';
 import { useWorkspaces } from '../../hooks/useWorkspaces';
 import { usePlatform } from '../../context/PlatformContext';
 import { useI18n } from '../../i18n';
 import { Dropdown } from '../dropdown';
-import type { SessionMeta, WorkspaceState } from '@acp-components/core';
-import type { SessionId } from '@acp-components/core';
+import { ActionButton, DialogSurface } from '../ui';
+import type { SessionMeta, WorkspaceState, SessionActivity } from '@acp-components/core';
 import styles from './session-list.module.scss';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-type SessionStatusType = 'running' | 'needs-action' | null;
+// Icon treatment per derived activity. The badge LABEL (i18n) plus this icon
+// distinguish all 13 states; `idle` renders no status label (only the time),
+// every other state renders its localized label.
+type ActivityIcon = 'spinner' | 'needs-action' | 'idle';
+const ACTIVITY_ICON: Record<SessionActivity, ActivityIcon> = {
+  idle: 'idle',
+  responding: 'spinner',
+  running_tool: 'spinner',
+  running_subagent: 'spinner',
+  waiting_permission: 'needs-action',
+  loading: 'spinner',
+  recovering: 'spinner',
+  unverified: 'needs-action',
+  expired: 'needs-action',
+  unavailable: 'needs-action',
+  disconnected: 'idle',
+  reconnecting: 'spinner',
+  failed: 'needs-action',
+};
 
 function getWorkspaceName(cwd: string): string {
   const normalized = cwd.replace(/[/\\]+$/, '');
@@ -24,20 +41,6 @@ function getWorkspaceName(cwd: string): string {
   return parts[parts.length - 1] || cwd;
 }
 
-function useSessionStatus(sessionId: SessionId): SessionStatusType {
-  const ref = useRef<SessionStatusType>(null);
-  const status = useStore(sessionStore, (s) => {
-    const data = s.sessions.get(sessionId);
-    if (!data) return null;
-    let next: SessionStatusType = null;
-    if (data.pendingPermissions.length > 0) next = 'needs-action';
-    else if (data.isStreaming) next = 'running';
-    if (next === ref.current) return ref.current;
-    ref.current = next;
-    return next;
-  });
-  return status;
-}
 
 function useFormatTime() {
   const { t } = useI18n();
@@ -70,67 +73,244 @@ function SessionItem({ session, isActive, onSelect }: {
 }) {
   const { t } = useI18n();
   const formatTime = useFormatTime();
-  const { selectSession, deleteSession, forkSession, setActiveSession } = useSessions();
-  const status = useSessionStatus(session.id);
-  const supportsFork = useAcpStore((s) => !!s.agents.get(session.agentId)?.capabilities?.sessionCapabilities?.fork);
-  const supportsDelete = useAcpStore((s) => !!s.agents.get(session.agentId)?.capabilities?.sessionCapabilities?.delete);
+  const { selectSession, deleteSession, discardLocalSession, forkSession, setActiveSession } = useSessions();
+  const { activity, connectionStatus, disabledReason } = useSessionActivity(session.id);
+  const sessionCaps = useAcpStore((s) => s.agents.get(session.agentId)?.capabilities?.sessionCapabilities);
+  const supportsFork = !!sessionCaps?.fork;
+  const supportsDelete = !!sessionCaps?.delete;
+  const isAvailable = connectionStatus === 'connected';
   const [isForking, setIsForking] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState(false);
+  const [pendingDiscard, setPendingDiscard] = useState(false);
+
+  // Protocol-correct visible session state, derived via the core activity layer
+  // (`useSessionActivity` → `deriveSessionActivity`) from session lifecycle,
+  // agent connection, and the live runtime (streaming, pending tool calls,
+  // pending permissions). All 13 states render a distinct localized label;
+  // `idle` renders no label (only the time). The tooltip prefers the specific
+  // disabled reason, else the generic activity title. No hardcoded English.
+  const icon = ACTIVITY_ICON[activity];
+  const statusLabel = activity === 'idle' ? '' : t(`activity.state.${activity}`);
+  const statusTitle = disabledReason ?? t(`activity.title.${activity}`);
+  const iconClassSuffix = icon === 'spinner' ? 'Running' : icon === 'needs-action' ? 'NeedsAction' : '';
+
+  // Keep disabled-but-present controls discoverable without touching the SCSS
+  // (the module only reveals controls on hover). An inline opacity makes an
+  // unsupported/unavailable primitive visibly greyed at all times.
+  const disabledControlStyle: CSSProperties = { opacity: 0.5 };
+  const offlineReason =
+    connectionStatus === 'connecting'
+      ? t('sessionList.reconnecting')
+      : connectionStatus === 'error'
+        ? t('sessionList.agentError')
+        : t('sessionList.agentDisconnected');
+
+  const forkReason = !isAvailable ? offlineReason : !supportsFork ? t('sessionList.forkUnsupported') : undefined;
+  const sessionTitle = session.title || t('sessionList.defaultSessionTitle');
+
+  // A "stale" local shell can no longer be driven on the agent: expired
+  // (confirmed gone), unavailable (reachable but broken), or unverified (could
+  // not be confirmed against the agent). For these we offer a DISTINCT local-
+  // only "Discard local shell" cleanup — it never calls ACP delete and is
+  // labelled separately so it can never be mistaken for an authoritative
+  // server delete.
+  const isStaleShell =
+    session.status === 'expired' ||
+    session.status === 'unverified' ||
+    session.status === 'unavailable';
+
+  // Authoritative ACP delete: enabled ONLY when the agent is connected AND it
+  // advertises `sessionCapabilities.delete`. An unsupported/offline agent gets
+  // an explicit disabled reason (title) rather than a silent no-op or a
+  // confirmation that fakes success.
+  const deleteReason = !isAvailable
+    ? offlineReason
+    : !supportsDelete
+      ? t('sessionList.deleteUnsupported')
+      : undefined;
+
+  const handleDelete = useCallback(async () => {
+    try {
+      await deleteSession(session.id);
+    } catch (err) {
+      console.error('Failed to delete session:', err);
+    } finally {
+      setPendingDelete(false);
+    }
+  }, [deleteSession, session.id]);
+
+  const handleDiscard = useCallback(() => {
+    try {
+      discardLocalSession(session.id);
+    } catch (err) {
+      console.error('Failed to discard local session:', err);
+    } finally {
+      setPendingDiscard(false);
+    }
+  }, [discardLocalSession, session.id]);
 
   return (
     <div
       className={`${styles.acpSessionItem}${isActive ? ` ${styles.acpSessionItemActive}` : ''}`}
       onClick={() => {
-        // Clicking a session always signals "show me this conversation" —
-        // including when it's already the active one (the host may be on a
-        // non-session view). The select call is idempotent for an already
-        // active, loaded session.
+        // Selection stays permissive — it is navigation intent, and a reconnect
+        // may restore the session — but the stale state is surfaced above so it
+        // never silently behaves like a normal loaded conversation.
         if (!isActive) void selectSession(session.id);
         onSelect?.(session);
       }}
       role="option"
       aria-selected={isActive}
+      data-activity={activity}
+      aria-disabled={!isAvailable ? true : undefined}
+      title={statusTitle}
     >
-      <span className={`${styles.acpSessionItemIcon}${status ? ` ${styles[`acpSessionItemIcon${status === 'running' ? 'Running' : 'NeedsAction'}`]}` : ''}`} title={status ? (status === 'running' ? t('sessionList.statusRunning') : t('sessionList.statusNeedsAction')) : undefined}>
-        {status === 'running' ? <span className={styles.acpSessionItemSpinner} /> : status === 'needs-action' ? '!' : <MessageOutlined />}
+      <span
+        className={`${styles.acpSessionItemIcon}${iconClassSuffix ? ` ${styles[`acpSessionItemIcon${iconClassSuffix}`]}` : ''}`}
+        title={statusTitle}
+      >
+        {icon === 'spinner' ? (
+          <span className={styles.acpSessionItemSpinner} />
+        ) : icon === 'needs-action' ? (
+          '!'
+        ) : (
+          <MessageOutlined />
+        )}
       </span>
       <div className={styles.acpSessionItemContent}>
         <div className={styles.acpSessionItemTitle}>
-          {session.title || t('sessionList.defaultSessionTitle')}
+          {sessionTitle}
         </div>
-        <div className={styles.acpSessionItemMeta}>{formatTime(session.updatedAt)}</div>
+        <div className={styles.acpSessionItemMeta}>
+          {statusLabel ? `${statusLabel} · ` : ''}{formatTime(session.updatedAt)}
+        </div>
       </div>
-      {supportsFork && (
-        <button
-          className={styles.acpSessionItemFork}
-          onClick={async (e) => {
-            e.stopPropagation();
-            if (isForking) return;
-            setIsForking(true);
-            try {
-              const newId = await forkSession(session.id);
-              setActiveSession(newId);
-            } catch (err) {
-              console.error('Failed to fork session:', err);
-            } finally {
-              setIsForking(false);
-            }
-          }}
-          disabled={isForking}
-          aria-label={t('sessionList.forkSession')}
-          title={t('sessionList.forkSession')}
-        >
-          <ForkOutlined />
-        </button>
-      )}
-      {supportsDelete && (
+      {/*
+        Controls are ALWAYS rendered (never hidden) so unsupported primitives
+        remain visible with an explicit disabled reason, per protocol:
+          - fork: enabled only when the agent advertises the capability AND is
+            reachable; otherwise disabled with a reason.
+          - delete: AUTHORITATIVE ACP `session/delete`. Enabled ONLY when the
+            agent is connected AND advertises `sessionCapabilities.delete`;
+            otherwise disabled with an explicit reason (offline / unsupported).
+          - discard local shell: a DISTINCT, local-only cleanup shown ONLY for
+            stale shells (expired / unavailable / unverified). It never calls
+            ACP delete and uses its own copy/title/aria, so it can never be
+            mistaken for an authoritative server delete.
+        undo / redo / steer are not ACP primitives and intentionally have NO
+        control surface here — no fake handler is wired up. Alternatives that DO
+        exist: Cancel (composer, while streaming), Fork/branch (capability-gated
+        above), and re-prompt by sending a new message or selecting the session.
+      */}
+      <button
+        className={styles.acpSessionItemFork}
+        onClick={async (e) => {
+          e.stopPropagation();
+          if (isForking || forkReason) return;
+          setIsForking(true);
+          try {
+            const newId = await forkSession(session.id);
+            setActiveSession(newId);
+          } catch (err) {
+            console.error('Failed to fork session:', err);
+          } finally {
+            setIsForking(false);
+          }
+        }}
+        disabled={isForking || !!forkReason}
+        aria-label={t('sessionList.forkSession')}
+        title={forkReason ?? t('sessionList.forkSession')}
+        style={forkReason ? disabledControlStyle : undefined}
+      >
+        <ForkOutlined />
+      </button>
+      {isStaleShell ? (
         <button
           className={styles.acpSessionItemDelete}
-          onClick={(e) => { e.stopPropagation(); void deleteSession(session.id); }}
-          aria-label={t('sessionList.deleteSession')}
-          title={t('sessionList.deleteSession')}
+          onClick={(e) => {
+            e.stopPropagation();
+            setPendingDiscard(true);
+          }}
+          aria-label={t('sessionList.discardLocalShell')}
+          title={t('sessionList.discardLocalShell')}
         >
-          <CloseOutlined />
+          <ClearOutlined />
         </button>
+      ) : (
+        <button
+          className={styles.acpSessionItemDelete}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (deleteReason) return;
+            setPendingDelete(true);
+          }}
+          disabled={!!deleteReason}
+          aria-label={t('sessionList.deleteSession')}
+          title={deleteReason ?? t('sessionList.deleteSession')}
+          style={deleteReason ? disabledControlStyle : undefined}
+        >
+          <DeleteOutlined />
+        </button>
+      )}
+      {pendingDelete && (
+        <DialogSurface
+          title={t('sessionList.deleteSession')}
+          description={t('sessionList.deleteSessionConfirm', { title: sessionTitle })}
+          ariaLabel={t('sessionList.deleteSession')}
+          width="sm"
+          onOverlayClick={(e) => e.stopPropagation()}
+          actions={
+            <>
+              <ActionButton
+                type="button"
+                variant="secondary"
+                size="touch"
+                onClick={() => setPendingDelete(false)}
+              >
+                {t('sessionList.deleteSessionCancel')}
+              </ActionButton>
+              <ActionButton
+                type="button"
+                variant="danger"
+                size="touch"
+                onClick={() => void handleDelete()}
+                autoFocus
+              >
+                {t('sessionList.deleteSessionConfirmAction')}
+              </ActionButton>
+            </>
+          }
+        />
+      )}
+      {pendingDiscard && (
+        <DialogSurface
+          title={t('sessionList.discardLocalShell')}
+          description={t('sessionList.discardLocalShellConfirm', { title: sessionTitle })}
+          ariaLabel={t('sessionList.discardLocalShell')}
+          width="sm"
+          onOverlayClick={(e) => e.stopPropagation()}
+          actions={
+            <>
+              <ActionButton
+                type="button"
+                variant="secondary"
+                size="touch"
+                onClick={() => setPendingDiscard(false)}
+              >
+                {t('sessionList.deleteSessionCancel')}
+              </ActionButton>
+              <ActionButton
+                type="button"
+                variant="danger"
+                size="touch"
+                onClick={handleDiscard}
+                autoFocus
+              >
+                {t('sessionList.discardLocalShellConfirmAction')}
+              </ActionButton>
+            </>
+          }
+        />
       )}
     </div>
   );

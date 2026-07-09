@@ -6,6 +6,7 @@ import { authenticate as coreAuthenticate, acpStore } from '@acp-components/core
 import { authenticateWithEnv } from '@acp-components/core';
 import { useI18n } from '../../i18n';
 import styles from './login-dialog.module.scss';
+import { ActionButton, DialogSurface } from '../ui';
 
 const AUTH_TIMEOUT_MS = 300_000;
 
@@ -101,11 +102,21 @@ export function LoginDialog() {
   const authMethods = agent?.authMethods ?? [];
 
   return (
-    <div className={styles.acpLoginDialogOverlay} role="dialog" aria-modal="true" aria-label={t('login.ariaLabel')}>
-      <div className={styles.acpLoginDialog} tabIndex={-1}>
-        <h3 className={styles.acpLoginDialogTitle}>{t('login.title')}</h3>
-        <p className={styles.acpLoginDialogDesc}>{t('login.description')}</p>
-
+    <DialogSurface
+      title={t('login.title')}
+      description={t('login.description')}
+      ariaLabel={t('login.ariaLabel')}
+      width="md"
+      actions={
+        <ActionButton
+          variant="secondary"
+          size="touch"
+          onClick={handleCancel}
+        >
+          {t('login.cancel')}
+        </ActionButton>
+      }
+    >
         {error && (
           <p className={styles.acpLoginDialogError}>{t('login.error')}</p>
         )}
@@ -150,19 +161,22 @@ export function LoginDialog() {
                         </label>
                       ))}
                       <div className={styles.acpLoginDialogEnvVarActions}>
-                        <button
-                          className={styles.acpLoginDialogCancelBtn}
+                        <ActionButton
+                          variant="secondary"
+                          size="sm"
                           onClick={() => { cancelledRef.current = true; setActiveEnvVarMethod(null); setEnvVarValues({}); setAuthenticating(false); }}
                         >
                           {t('login.cancel')}
-                        </button>
-                        <button
-                          className={styles.acpLoginDialogConfirmBtn}
+                        </ActionButton>
+                        <ActionButton
+                          variant="primary"
+                          size="sm"
                           onClick={() => handleEnvVarAuth(method.id)}
                           disabled={authenticating}
+                          loading={authenticating}
                         >
                           {authenticating ? t('login.authenticating') : t('login.authenticate')}
-                        </button>
+                        </ActionButton>
                       </div>
                     </div>
                   )}
@@ -190,16 +204,6 @@ export function LoginDialog() {
             );
           })}
         </div>
-
-        <div className={styles.acpLoginDialogActions}>
-          <button
-            className={styles.acpLoginDialogCancelBtn}
-            onClick={handleCancel}
-          >
-            {t('login.cancel')}
-          </button>
-        </div>
-      </div>
-    </div>
+    </DialogSurface>
   );
 }

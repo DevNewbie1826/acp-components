@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { acpStore, findWorkspaceBySession } from './acpStore';
+import { acpStore, findWorkspaceBySession, deriveActiveSessionId } from './acpStore';
 import type { AgentConnection, SessionMeta } from '../types';
 import type { SessionInfo } from '@agentclientprotocol/sdk';
 
@@ -21,8 +21,8 @@ function makeMeta(id: string, cwd: string, agentId: string): SessionMeta {
   return { id, cwd, agentId, loaded: false };
 }
 
-function makeSessionInfo(id: string, cwd: string): SessionInfo {
-  return { sessionId: id, cwd, title: null, updatedAt: null };
+function makeSessionInfo(id: string, cwd: string, extra: Partial<SessionInfo> = {}): SessionInfo {
+  return { sessionId: id, cwd, title: null, updatedAt: null, ...extra };
 }
 
 beforeEach(() => {
@@ -151,6 +151,34 @@ describe('acpStore — session list sync', () => {
     expect([...ws.sessions.keys()]).toEqual(['s1', 's2']);
   });
 
+  it('bridges ACP _meta running flags into session metadata', () => {
+    acpStore.getState().appendSessions(
+      [
+        makeSessionInfo('idle', '/a', { _meta: { running: false } } as Partial<SessionInfo>),
+        makeSessionInfo('busy', '/a', { _meta: { gjcRunning: true } } as Partial<SessionInfo>),
+      ],
+      'a1',
+      '/a',
+      null,
+    );
+
+    const ws = acpStore.getState().workspaces.get('/a')!;
+    expect(ws.sessions.get('idle')!.running).toBe(false);
+    expect(ws.sessions.get('busy')!.running).toBe(true);
+  });
+
+  it('removeSession only removes the current local shell; later agent lists can re-add real sessions', () => {
+    acpStore.getState().addSession(makeMeta('s1', '/a', 'a1'));
+    acpStore.getState().removeSession('s1');
+
+    expect(acpStore.getState().workspaces.get('/a')!.sessions.has('s1')).toBe(false);
+
+    acpStore.getState().appendSessions([makeSessionInfo('s1', '/a')], 'a1', '/a', null);
+
+    const ws = acpStore.getState().workspaces.get('/a')!;
+    expect(ws.sessions.has('s1')).toBe(true);
+  });
+
   it('setSessions is a no-op when the workspace does not exist', () => {
     const before = acpStore.getState();
     acpStore.getState().setSessions([makeSessionInfo('s1', '/a')], 'a1', '/nope');
@@ -213,6 +241,42 @@ describe('acpStore — active session', () => {
     const before = acpStore.getState();
     acpStore.getState().setActiveSession('s1');
     expect(acpStore.getState()).toBe(before);
+  });
+});
+
+describe('deriveActiveSessionId', () => {
+  it('preserves current listed session before any server metadata preference', () => {
+    expect(
+      deriveActiveSessionId(
+        [
+          makeSessionInfo('current', '/a', { updatedAt: '2026-01-02T00:00:00Z' }),
+          makeSessionInfo('latest', '/a', { updatedAt: '2026-01-03T00:00:00Z' }),
+          makeSessionInfo('running', '/a', { updatedAt: '2026-01-01T00:00:00Z', _meta: { running: true } } as Partial<SessionInfo>),
+        ],
+        'current',
+      ),
+    ).toBe('current');
+  });
+
+  it('selects a single cold-boot candidate but refuses ambiguous multi-session auto-load', () => {
+    expect(
+      deriveActiveSessionId(
+        [
+          makeSessionInfo('only', '/a', { updatedAt: '2026-01-01T00:00:00Z', _meta: { running: true } } as Partial<SessionInfo>),
+        ],
+        null,
+      ),
+    ).toBe('only');
+
+    expect(
+      deriveActiveSessionId(
+        [
+          makeSessionInfo('huge-restore', '/a', { updatedAt: '2026-01-03T00:00:00Z', _meta: { running: true } } as Partial<SessionInfo>),
+          makeSessionInfo('ordinary', '/a', { updatedAt: '2026-01-02T00:00:00Z' }),
+        ],
+        null,
+      ),
+    ).toBeNull();
   });
 });
 

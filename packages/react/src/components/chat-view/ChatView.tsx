@@ -4,14 +4,16 @@ import { useSessionMessages, useSessionIsStreaming, useSessionPlan, useSessionAv
 import { useAcpStore } from '../../hooks/useAcpStore';
 import { useFileViewer } from '../../hooks/useFileViewer';
 import { usePrompt } from '../../hooks/usePrompt';
+import { useSessionActivity } from '../../hooks/useSessionActivity';
 import type { SessionId, ContentBlock, PromptCapabilities } from '@acp-components/core';
 import type { Message } from '@acp-components/core';
+import { sessionStore } from '@acp-components/core';
 import { MessageBubble } from './MessageBubble';
 import { UserMessage } from './UserMessage';
 import { ChatComposer } from './ChatComposer';
 import { StreamingIndicator } from './StreamingIndicator';
 import { PlanView } from './PlanView';
-import { UsageBar } from '../status-bar/UsageBar';
+import { UsageBar, SessionStatusBar } from '../status-bar';
 import { SessionConfigPanel } from '../session-config-panel';
 import { useI18n } from '../../i18n';
 import styles from './chat-view.module.scss';
@@ -131,12 +133,23 @@ function useRounds(messages: Message[], sessionId: SessionId | null): Round[] {
   }, [messages, sessionId]);
 }
 
+const INITIAL_VISIBLE_HISTORY_ROUNDS = 30;
+const HISTORY_ROUNDS_INCREMENT = 30;
+
 export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
   const messages = useSessionMessages(sessionId);
   const isStreaming = useSessionIsStreaming(sessionId);
   const plan = useSessionPlan(sessionId);
   const availableCommands = useSessionAvailableCommands(sessionId);
-  const { send, cancel } = usePrompt(sessionId);
+  const { activity } = useSessionActivity(sessionId);
+  const isAgentBusy = activity === 'responding' ||
+    activity === 'running_tool' ||
+    activity === 'running_subagent' ||
+    activity === 'waiting_permission' ||
+    activity === 'loading' ||
+    activity === 'recovering' ||
+    activity === 'reconnecting';
+  const { send, steer, cancel } = usePrompt(sessionId);
   const promptCapabilities = useAcpStore((s) => {
     if (!sessionId) return undefined;
     for (const [, ws] of s.workspaces) {
@@ -159,10 +172,69 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
     }
     return null;
   });
+  // Owning agent/session state for the active session, read as primitive
+  // selectors so Zustand snapshots stay stable (no object allocation loops).
+  const activeAgentExists = useAcpStore((s) => {
+    if (!sessionId) return false;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(sessionId);
+      if (meta) return s.agents.has(meta.agentId);
+    }
+    return false;
+  });
+  const activeAgentStatus = useAcpStore<'disconnected' | 'connecting' | 'connected' | 'error'>((s) => {
+    if (!sessionId) return 'disconnected';
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(sessionId);
+      if (meta) return s.agents.get(meta.agentId)?.status ?? 'disconnected';
+    }
+    return 'disconnected';
+  });
+  const activeSessionLoaded = useAcpStore((s) => {
+    if (!sessionId) return false;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(sessionId);
+      if (meta) return meta.loaded;
+    }
+    return false;
+  });
+  const activeSessionStatus = useAcpStore((s) => {
+    if (!sessionId) return undefined;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(sessionId);
+      if (meta) return meta.status;
+    }
+    return undefined;
+  });
+  const activeSessionDisabledReason = useAcpStore((s) => {
+    if (!sessionId) return undefined;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(sessionId);
+      if (meta) return meta.disabledReason;
+    }
+    return undefined;
+  });
+  const sessionUnavailableReason = !sessionId
+    ? null
+    : !activeAgentExists
+      ? 'Agent is not configured for this session.'
+      : activeSessionStatus === 'expired' || activeSessionStatus === 'unavailable'
+        ? activeSessionDisabledReason ?? 'Session is not available.'
+        : activeAgentStatus === 'error'
+          ? 'Agent connection error — retry after reconnect.'
+          : !activeSessionLoaded
+            ? 'Session not loaded — restoring from agent.'
+            : null;
+  const idleReconnectNotice = sessionId && activeAgentExists && activeSessionLoaded && activeAgentStatus === 'disconnected'
+    ? 'Agent idle — it will reconnect when you send.'
+    : null;
+  const isSessionAvailable = !!sessionId && activeAgentExists && activeSessionLoaded && !sessionUnavailableReason;
   const virtuosoRef = useRef<VirtuosoHandle>(null);
   const scrollerElRef = useRef<HTMLElement | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
+  const [isAtTop, setIsAtTop] = useState(true);
   const { t } = useI18n();
+  const [visibleHistoryRounds, setVisibleHistoryRounds] = useState(INITIAL_VISIBLE_HISTORY_ROUNDS);
 
   // Intent-based auto-scroll tracking: only stop following when the user
   // *explicitly* scrolls up (wheel/touch). Content growth alone never stops it.
@@ -174,37 +246,124 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
   // chunk. Cancelled if we return to bottom within the window.
   const showBtnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [composerValue, setComposerValue] = useState('');
+  const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
+  const composerValue = sessionId ? composerDrafts[sessionId] ?? '' : '';
+  const [queuedPrompts, setQueuedPrompts] = useState<Record<string, ContentBlock[][]>>({});
+  const [queueErrors, setQueueErrors] = useState<Record<string, string>>({});
+  const queueSendInFlightRef = useRef(false);
+  const queuedForSession = sessionId ? queuedPrompts[sessionId] ?? [] : [];
+  const setComposerValue = useCallback(
+    (value: string) => {
+      if (!sessionId) return;
+      setComposerDrafts((drafts) => ({ ...drafts, [sessionId]: value }));
+    },
+    [sessionId],
+  );
 
   const rounds = useRounds(messages, sessionId);
+  const hiddenHistoryRounds = Math.max(0, rounds.length - visibleHistoryRounds);
+  const renderedRounds = hiddenHistoryRounds > 0 ? rounds.slice(-visibleHistoryRounds) : rounds;
+  const showLoadOlderHistory = hiddenHistoryRounds > 0 && isAtTop;
 
   // Stable ref for rounds.length so itemContent callback doesn't invalidate
   // when a new round starts (avoids Virtuoso re-rendering all visible items).
-  const roundsLengthRef = useRef(rounds.length);
-  roundsLengthRef.current = rounds.length;
+  const roundsLengthRef = useRef(renderedRounds.length);
+  roundsLengthRef.current = renderedRounds.length;
 
-  const handleUserMessageEdit = useCallback((text: string) => {
-    setComposerValue(text);
-    // Focus the composer so the user can edit immediately.
-    setTimeout(() => {
-      const ta = window.document.querySelector<HTMLTextAreaElement>(
-        `.${styles.acpChatView} textarea`,
-      );
-      if (ta) {
-        ta.focus();
-        ta.setSelectionRange(text.length, text.length);
-      }
-    }, 0);
-  }, []);
 
   const handleComposerSend = useCallback(
     async (blocks: ContentBlock[]) => {
       if (!sessionId) return;
-      setComposerValue('');
+      // Clear the composer text ONLY after the send resolves. On failure we
+      // let the rejection propagate so ChatComposer also keeps its attachments
+      // — the full payload stays visible for an exact retry.
       await send(blocks);
+      setComposerValue('');
     },
     [sessionId, send],
   );
+
+  // Coordinate composer text resurrection with core delivery state. When a
+  // send rejects, core has already marked the last user message's `delivery`
+  // (synchronously, before throwing). We read the live store here — not the
+  // reactive hook value — so the predicate reflects the post-failure state at
+  // the moment the composer's catch runs. A prompt that reached a valid session
+  // but whose turn errored mid-stream is NOT undelivered, so the composer must
+  // leave its text cleared instead of resurrecting (and duplicating) it.
+  const isUndeliveredError = useCallback(
+    (_err: unknown): boolean => {
+      if (!sessionId) return true;
+      const msgs = sessionStore.getState().sessions.get(sessionId)?.messages;
+      if (!msgs) return true;
+      for (let i = msgs.length - 1; i >= 0; i -= 1) {
+        const m = msgs[i];
+        if (m.role === 'user') return m.delivery === 'failed';
+      }
+      // No user message was ever recorded for this prompt → never delivered.
+      return true;
+    },
+    [sessionId],
+  );
+
+  const handleComposerQueue = useCallback(
+    async (blocks: ContentBlock[]) => {
+      if (!sessionId) return;
+      setQueueErrors((errors) => {
+        const next = { ...errors };
+        delete next[sessionId];
+        return next;
+      });
+      setQueuedPrompts((queues) => ({
+        ...queues,
+        [sessionId]: [...(queues[sessionId] ?? []), blocks],
+      }));
+    },
+    [sessionId],
+  );
+
+  const handleComposerSteer = useCallback(
+    async (blocks: ContentBlock[]) => {
+      if (!sessionId) return;
+      await steer(blocks);
+    },
+    [sessionId, steer],
+  );
+
+  useEffect(() => {
+    if (
+      !sessionId ||
+      isAgentBusy ||
+      !isSessionAvailable ||
+      queueSendInFlightRef.current ||
+      queueErrors[sessionId] ||
+      queuedForSession.length === 0
+    ) {
+      return;
+    }
+
+    const next = queuedForSession[0];
+    queueSendInFlightRef.current = true;
+    setQueuedPrompts((queues) => {
+      const current = queues[sessionId] ?? [];
+      return { ...queues, [sessionId]: current.slice(1) };
+    });
+
+    void send(next)
+      .catch((err) => {
+        console.error('Failed to send queued prompt:', err);
+        setQueuedPrompts((queues) => ({
+          ...queues,
+          [sessionId]: [next, ...(queues[sessionId] ?? [])],
+        }));
+        setQueueErrors((errors) => ({
+          ...errors,
+          [sessionId]: 'Queued prompt failed to send — retry after reconnect.',
+        }));
+      })
+      .finally(() => {
+        queueSendInFlightRef.current = false;
+      });
+  }, [sessionId, isAgentBusy, isSessionAvailable, queueErrors, queuedForSession, send]);
 
   const handleComposerCancel = useCallback(() => {
     void cancel();
@@ -237,19 +396,27 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
       }
     };
 
+    const handleScroll = () => {
+      setIsAtTop(scroller.scrollTop <= 4);
+    };
+
     scroller.addEventListener('wheel', handleWheel, { passive: true });
     scroller.addEventListener('touchstart', handleTouchStart, { passive: true });
     scroller.addEventListener('touchmove', handleTouchMove, { passive: true });
+    scroller.addEventListener('scroll', handleScroll, { passive: true });
+    handleScroll();
     return () => {
       scroller.removeEventListener('wheel', handleWheel);
       scroller.removeEventListener('touchstart', handleTouchStart);
       scroller.removeEventListener('touchmove', handleTouchMove);
+      scroller.removeEventListener('scroll', handleScroll);
     };
   }, [sessionId]);
 
   // When switching sessions, reset scroll intent.
   useEffect(() => {
     userScrolledUpRef.current = false;
+    setVisibleHistoryRounds(INITIAL_VISIBLE_HISTORY_ROUNDS);
   }, [sessionId]);
 
   // Clean up the debounce timer on unmount.
@@ -309,6 +476,10 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
     virtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: isStreaming ? 'auto' : 'smooth' });
   }, [isStreaming]);
 
+  const handleLoadOlderHistory = useCallback(() => {
+    setVisibleHistoryRounds((count) => Math.min(rounds.length, count + HISTORY_ROUNDS_INCREMENT));
+  }, [rounds.length]);
+
 
   const followOutput = useCallback(
     (_isAtBottom: boolean) => {
@@ -328,26 +499,31 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
   const itemContent = useCallback(
     (_index: number, round: Round) => {
       const isLastRound = _index === roundsLengthRef.current - 1;
+      // The visible spinner + per-message streaming state track `isAgentBusy`,
+      // not just the raw streaming flag, so long-running work stays visibly
+      // active while core reports running/recovering/reconnecting/tool/
+      // permission — never collapsing to a false idle mid-turn.
+      const lastRoundBusy = isLastRound && isAgentBusy;
       return (
         <div className={styles.acpVirtuosoItem}>
           <div className={styles.acpRound}>
             {round.userMessage && (
-              <UserMessage message={round.userMessage} onEdit={handleUserMessageEdit} />
+              <UserMessage message={round.userMessage} />
             )}
             {round.agentMessages.length > 0 && (
               <MessageBubble
                 sessionId={sessionId}
                 messages={round.agentMessages}
-                isStreaming={isLastRound && isStreaming}
+                isStreaming={lastRoundBusy}
                 onNavigateFile={navigateFile}
               />
             )}
-            {isLastRound && isStreaming && <StreamingIndicator />}
+            {lastRoundBusy && <StreamingIndicator />}
           </div>
         </div>
       );
     },
-    [sessionId, isStreaming, handleUserMessageEdit, navigateFile],
+    [sessionId, isAgentBusy, navigateFile],
   );
 
   if (!sessionId) {
@@ -366,12 +542,25 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
         <span className={styles.acpChatHeaderTitle}>{sessionTitle || t('chat.title')}</span>
       </div>
       <div className={styles.acpMessageListWrapper}>
+        {showLoadOlderHistory && (
+          <div className={styles.acpLoadOlderHistory}>
+            <button
+              className={styles.acpLoadOlderHistoryButton}
+              type="button"
+              aria-label="Load older conversation"
+              title={`${hiddenHistoryRounds} older messages hidden`}
+              onClick={handleLoadOlderHistory}
+            >
+              Load {Math.min(HISTORY_ROUNDS_INCREMENT, hiddenHistoryRounds)} older messages
+            </button>
+          </div>
+        )}
         <Virtuoso
           key={sessionId} // reset virtuoso state when sessionId changes
           ref={virtuosoRef}
           scrollerRef={(el) => { scrollerElRef.current = el as HTMLElement | null; }}
           className={styles.acpMessageList}
-          data={rounds}
+          data={renderedRounds}
           computeItemKey={computeItemKey}
           itemContent={itemContent}
           followOutput={followOutput}
@@ -390,18 +579,46 @@ export function ChatView({ sessionId, onNavigateFile }: ChatViewProps) {
         )}
       </div>
       <div className={styles.acpChatBottom}>
+        <SessionStatusBar sessionId={sessionId} />
         {plan.some((e) => e.status !== 'completed') && (
           <PlanView entries={plan} isStreaming={isStreaming} />
         )}
+        {/* Visible expired / recovery / unavailable state. A stale session
+            (agent gone, or metadata-only entry not yet restored) is surfaced
+            explicitly instead of silently behaving like a normal loaded one.
+            Idle disconnects are informational only: send can lazily reconnect. */}
+        {sessionId && (sessionUnavailableReason || idleReconnectNotice) && (
+          <div
+            className={styles.acpChatRecoveryBanner}
+            role="status"
+            aria-live="polite"
+          >
+            {sessionUnavailableReason ?? idleReconnectNotice}
+          </div>
+        )}
+        {sessionId && queuedForSession.length > 0 && (
+          <div
+            className={styles.acpChatRecoveryBanner}
+            role="status"
+            aria-live="polite"
+          >
+            {queueErrors[sessionId] ?? t('chat.queueStatus').replace('{count}', String(queuedForSession.length))}
+          </div>
+        )}
         <ChatComposer
+          key={sessionId ?? 'no-session'}
           value={composerValue}
           onChange={setComposerValue}
           onSend={handleComposerSend}
+          onQueue={handleComposerQueue}
+          onSteer={handleComposerSteer}
           onCancel={handleComposerCancel}
-          isStreaming={isStreaming}
+          isStreaming={isAgentBusy}
           disabled={!sessionId}
+          sendDisabledReason={sessionId && !isSessionAvailable ? sessionUnavailableReason ?? undefined : undefined}
           promptCapabilities={promptCapabilities}
           availableCommands={availableCommands}
+          isUndeliveredError={isUndeliveredError}
         />
         <div className={styles.acpChatFooter}>
           <SessionConfigPanel sessionId={sessionId} />

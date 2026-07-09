@@ -7,12 +7,13 @@ export const zhCN = {
   'commandPalette.noMatching': '无匹配命令',
 
   // ChatComposer
-  'composer.placeholder': '输入消息...（Enter 发送，/ 触发命令）',
+  'composer.placeholder': '输入消息...（Enter 发送，Shift+Enter 换行，运行中 Ctrl+Enter 引导，/ 触发命令）',
   'composer.ariaLabel': '消息输入',
   'composer.cancelAriaLabel': '取消生成',
   'composer.cancel': '取消',
   'composer.sendAriaLabel': '发送消息',
   'composer.send': '发送（Enter）',
+  'composer.queue': '排队到下一轮（Enter）',
 
   'composer.attachFile': '添加文件',
   'composer.attachFileAriaLabel': '添加文件',
@@ -22,10 +23,12 @@ export const zhCN = {
   'chat.emptyState': '选择或创建一个会话以开始',
   'chat.title': '对话',
   'chat.scrollToBottom': '滚动到底部',
+  'chat.queueStatus': '{count} 条已排队到下一轮',
 
   // Workbench
   'workbench.ariaLabel': 'ACP 工作台',
   'workbench.resizeSidebar': '调整侧边栏宽度',
+  'workbench.closeSidebar': '关闭侧边栏',
   'workbench.resizePanel': '调整面板宽度',
 
   // WorkbenchShell
@@ -52,6 +55,12 @@ export const zhCN = {
   'sessionList.title': '工作区',
   'sessionList.newSession': '新建会话',
   'sessionList.deleteSession': '删除会话',
+  'sessionList.deleteSessionConfirm': '永久删除“{title}”？这会删除会话历史，且无法撤销。',
+  'sessionList.deleteSessionCancel': '取消',
+  'sessionList.deleteSessionConfirmAction': '永久删除',
+  'sessionList.discardLocalShell': '丢弃本地外壳',
+  'sessionList.discardLocalShellConfirm': '“{title}”已无法在智能体上访问。丢弃本地外壳？这只会将其从列表中移除——不会删除任何服务端会话数据。',
+  'sessionList.discardLocalShellConfirmAction': '丢弃本地外壳',
   'sessionList.forkSession': '复刻会话',
   'sessionList.defaultSessionTitle': '新会话',
   'sessionList.emptyState': '暂无会话，点击 + 开始',
@@ -70,6 +79,9 @@ export const zhCN = {
   'time.minutesAgo': '{minutes}分钟前',
   'time.hoursAgo': '{hours}小时前',
   'time.daysAgo': '{days}天前',
+  // Message timestamps (stable, locale-aware time shown per message)
+  'message.sentAt': '发送于 {time}',
+  'message.receivedAt': '接收于 {time}',
 
   // ThoughtView
   'thought.thinking': '思考中...',
@@ -105,6 +117,7 @@ export const zhCN = {
   'userMessage.copy': '复制',
   'userMessage.copied': '已复制',
   'userMessage.edit': '编辑',
+  'userMessage.editUnsupported': '当前 ACP 协议不支持消息编辑；请复制或发送新消息。',
 
   // StopReason
   'stopReason.end_turn': '回复完毕',
@@ -148,6 +161,8 @@ export const zhCN = {
   'settings.themeDark': '深色',
   'settings.themeLight': '浅色',
   'settings.language': '语言',
+  'settings.agentSettings': '智能体设置',
+  'settings.workspacePicker': '工作区选择',
 
   // Sidebar
   'sidebar.noWorkspace': '请选择工作区',
@@ -182,4 +197,58 @@ export const zhCN = {
   'skillView.noMatch': '无匹配技能',
   'skillView.pin': '置顶技能',
   'skillView.unpin': '取消置顶',
+  // Activity (derived session status) — 13 distinct states
+  'activity.state.idle': '空闲',
+  'activity.state.responding': '回复中',
+  'activity.state.running_tool': '工具运行中',
+  'activity.state.running_subagent': '子代理运行中',
+  'activity.state.waiting_permission': '等待权限',
+  'activity.state.loading': '加载中',
+  'activity.state.recovering': '恢复中',
+  'activity.state.unverified': '未验证',
+  'activity.state.expired': '已过期',
+  'activity.state.unavailable': '不可用',
+  'activity.state.disconnected': '已断开',
+  'activity.state.reconnecting': '重新连接中',
+  'activity.state.failed': '失败',
+  'activity.title.idle': '会话空闲',
+  'activity.title.responding': '智能体正在回复',
+  'activity.title.running_tool': '工具运行中',
+  'activity.title.running_subagent': '子代理任务运行中',
+  'activity.title.waiting_permission': '正在等待您授权工具执行',
+  'activity.title.loading': '正在从智能体加载会话…',
+  'activity.title.recovering': '重新连接后正在恢复会话 — 尚未验证。点击重试。',
+  'activity.title.unverified': '仅在本地列出 — 尚未加载或验证。点击加载/恢复。',
+  'activity.title.expired': '该会话在智能体上已不存在',
+  'activity.title.unavailable': '会话不可用 — 无法连接智能体或会话无法使用',
+  'activity.title.disconnected': '智能体已断开 — 发送消息时会重新连接',
+  'activity.title.reconnecting': '正在重新连接智能体…',
+  'activity.title.failed': '智能体连接失败',
+
+  // SessionList — control disabled reasons (previously hardcoded)
+  'sessionList.reconnecting': '重新连接中…',
+  'sessionList.agentDisconnected': '智能体已断开',
+  'sessionList.agentError': '智能体连接错误',
+  'sessionList.forkUnsupported': '此智能体不支持复刻',
+  'sessionList.deleteUnsupported': '此智能体不支持删除',
+
+  // SessionStatusBar (current-session status panel)
+  'statusBar.ariaLabel': '当前会话状态',
+  'statusBar.subagentBadge': '子代理',
+  'statusBar.permissionCount': '等待权限 · {count}',
+  'statusBar.noticeAriaLabel': '智能体运行时通知',
+  'statusBar.noticeBadge': '通知',
+  'statusBar.phaseBadge': '阶段',
+  'statusBar.subagentNoticeBadge': '子代理',
+  'statusBar.unknownNoticeBadge': '未知',
+  'statusBar.subagentSteerText': '子代理指令',
+
+  // ToolCallCard — subagent/task progress + status text
+  'toolCall.subagentBadge': '子代理',
+  'toolCall.subagentHint': '子代理任务',
+  'toolCall.statusPending': '等待中',
+  'toolCall.statusInProgress': '执行中',
+  'toolCall.statusCompleted': '已完成',
+  'toolCall.statusFailed': '失败',
+  'toolCall.noPreview': '暂无输出',
 };

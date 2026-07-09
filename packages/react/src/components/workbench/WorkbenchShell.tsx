@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AppstoreOutlined, PlusOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, MenuOutlined, PlusOutlined } from '@ant-design/icons';
 import type { SessionId } from '@acp-components/core';
 import { Workbench } from './Workbench';
 import type { WorkbenchProps } from './Workbench';
@@ -9,6 +9,7 @@ import { SessionView } from '../session-view/SessionView';
 import { SkillView } from '../skill-view/SkillView';
 import { NewSessionView } from '../new-session-view';
 import { useAcpStore } from '../../hooks/useAcpStore';
+import { useSessions } from '../../hooks/useSessions';
 import { useI18n } from '../../i18n';
 import styles from './workbench-shell.module.scss';
 
@@ -54,6 +55,13 @@ export interface WorkbenchShellProps {
   // ── Host-injected nav + views ────────────────────────────────────────
   /** Extra nav items appended to the sidebar (after the built-in Skill entry). */
   navItems?: WorkbenchNavItem[];
+  /**
+   * Show the built-in Skills nav item + SkillView. Defaults to `false`: Skills
+   * are hidden by default so the host opts in. When `false`, the Skills nav
+   * entry is omitted from the sidebar and the SkillView is never rendered; an
+   * already-selected Skills view is coerced back to a session/new-session view.
+   */
+  showSkillsNav?: boolean;
 
   // ── Workbench passthrough ────────────────────────────────────────────
   /** Extra class on the root */
@@ -71,6 +79,7 @@ export interface WorkbenchShellProps {
 export function WorkbenchShell({
   sessionId,
   navItems = [],
+  showSkillsNav = false,
   className,
   sidebarWidth,
   panelWidth,
@@ -79,7 +88,29 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   const { t } = useI18n();
   const storeSessionId = useAcpStore((s) => s.activeSessionId);
+  const { selectSession } = useSessions();
   const resolvedSessionId = sessionId === undefined ? storeSessionId : sessionId;
+  const activeSessionNeedsLoad = useAcpStore((s) => {
+    if (!storeSessionId) return false;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(storeSessionId);
+      if (!meta) continue;
+      if (meta.loaded) return false;
+      return meta.status !== 'loading' && meta.status !== 'recovering' && meta.status !== 'expired' && meta.status !== 'unavailable';
+    }
+    return false;
+  });
+  const activeSessionNeedsReconnect = useAcpStore((s) => {
+    if (!storeSessionId) return false;
+    for (const ws of s.workspaces.values()) {
+      const meta = ws.sessions.get(storeSessionId);
+      if (!meta) continue;
+      const agentStatus = s.agents.get(meta.agentId)?.status ?? 'disconnected';
+      const shouldReconnect = agentStatus === 'disconnected' || agentStatus === 'error';
+      return meta.loaded && meta.status !== 'expired' && meta.status !== 'unavailable' && shouldReconnect;
+    }
+    return false;
+  });
 
   // ── Active view ──────────────────────────────────────────────────────
   // Owned entirely by WorkbenchShell; defaults to the new-session view so
@@ -88,6 +119,7 @@ export function WorkbenchShell({
   const [current, setCurrent] = useState<SidebarViewId>(
     SIDEBAR_VIEW_NEW_SESSION,
   );
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Selecting a session in the sidebar's SessionList flips the store's
   // activeSessionId. When that happens while the main area is showing a
@@ -104,12 +136,27 @@ export function WorkbenchShell({
     // `current`, so depending on it would loop).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeSessionId]);
+  useEffect(() => {
+    if (!storeSessionId || (!activeSessionNeedsLoad && !activeSessionNeedsReconnect)) return;
+    void selectSession(storeSessionId);
+  }, [activeSessionNeedsLoad, activeSessionNeedsReconnect, selectSession, storeSessionId]);
+
+  // When Skills are hidden, coerce any selected Skills view away — fall back to
+  // the active session if there is one, otherwise the new-session landing view.
+  // This keeps the main area valid even if `showSkillsNav` toggles to false or
+  // a stale Skills selection persists across a host config change.
+  useEffect(() => {
+    if (!showSkillsNav && current === SIDEBAR_VIEW_SKILLS) {
+      setCurrent(storeSessionId ? SIDEBAR_VIEW_SESSIONS : SIDEBAR_VIEW_NEW_SESSION);
+    }
+  }, [showSkillsNav, current, storeSessionId]);
 
   // ── Sidebar nav items ─────────────────────────────────────────────────
-  // The built-in entries are configured here (not hardcoded in <Sidebar>)
-  // so the sidebar stays a pure renderer. The "New session" action sits at
-  // the top (a primary affordance, like codex's new-chat button), followed
-  // by Skills; the host's items follow in order.
+  // The built-in entries are configured here (not hardcoded in <Sidebar>) so
+  // the sidebar stays a pure renderer. The "New session" action sits at the
+  // top (a primary affordance, like codex's new-chat button); the built-in
+  // Skills entry follows only when opted in (showSkillsNav), then the host's
+  // injected items follow in order.
   const sidebarNavItems: SidebarNavItem[] = useMemo(
     () => [
       {
@@ -117,11 +164,17 @@ export function WorkbenchShell({
         label: t('sidebar.navNewSession'),
         icon: <PlusOutlined />,
       },
-      {
-        id: SIDEBAR_VIEW_SKILLS,
-        label: t('sidebar.navSkills'),
-        icon: <AppstoreOutlined />,
-      },
+      // Skills is opt-in (showSkillsNav, default false): when hidden the nav
+      // entry is omitted entirely so the sidebar never offers a dead button.
+      ...(showSkillsNav
+        ? [
+            {
+              id: SIDEBAR_VIEW_SKILLS,
+              label: t('sidebar.navSkills'),
+              icon: <AppstoreOutlined />,
+            },
+          ]
+        : []),
       ...navItems.map((it) => ({
         id: it.id,
         label: it.label,
@@ -129,7 +182,7 @@ export function WorkbenchShell({
         disabled: it.disabled,
       })),
     ],
-    [navItems, t],
+    [navItems, t, showSkillsNav],
   );
 
   // ── Main area: resolve the view for `current` ────────────────────────
@@ -139,7 +192,7 @@ export function WorkbenchShell({
         <SessionView sessionId={resolvedSessionId} />
       );
     }
-    if (current === SIDEBAR_VIEW_SKILLS) {
+    if (showSkillsNav && current === SIDEBAR_VIEW_SKILLS) {
       return (
         <SkillView
           className={styles.acpWorkbenchShellMainSkillView}
@@ -160,15 +213,42 @@ export function WorkbenchShell({
     current,
     resolvedSessionId,
     navItems,
+    showSkillsNav,
   ]);
 
   const sidebar = (
     <Sidebar
       activeView={current}
-      onActiveViewChange={setCurrent}
+      onActiveViewChange={(view) => {
+        setCurrent(view);
+        setMobileSidebarOpen(false);
+      }}
       navItems={sidebarNavItems}
-      onSelectSession={() => setCurrent(SIDEBAR_VIEW_SESSIONS)}
+      onSelectSession={() => {
+        setCurrent(SIDEBAR_VIEW_SESSIONS);
+        setMobileSidebarOpen(false);
+      }}
     />
+  );
+
+  const mobileToolbar = (
+    <div className={styles.acpWorkbenchShellMobileToolbarContent}>
+      <button
+        type="button"
+        className={styles.acpWorkbenchShellMobileMenuButton}
+        aria-label={t('sessionList.title')}
+        onClick={() => setMobileSidebarOpen(true)}
+      >
+        <MenuOutlined />
+      </button>
+      <span className={styles.acpWorkbenchShellMobileTitle}>
+        {current === SIDEBAR_VIEW_SKILLS
+          ? t('sidebar.navSkills')
+          : current === SIDEBAR_VIEW_NEW_SESSION
+            ? t('sidebar.navNewSession')
+            : t('sessionList.title')}
+      </span>
+    </div>
   );
 
   return (
@@ -188,6 +268,9 @@ export function WorkbenchShell({
       panelWidth={panelWidth}
       onSidebarWidthChange={onSidebarWidthChange}
       onPanelWidthChange={onPanelWidthChange}
+      mobileSidebarOpen={mobileSidebarOpen}
+      mobileToolbar={mobileToolbar}
+      onMobileSidebarBackdropClick={() => setMobileSidebarOpen(false)}
     />
   );
 }

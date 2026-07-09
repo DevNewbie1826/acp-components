@@ -43,7 +43,14 @@ import { LoginDialog } from '@acp-components/react';
 import { I18nProvider } from '@acp-components/react';
 import { PlatformProvider } from '@acp-components/react';
 import { useAcpStore } from '@acp-components/react';
-import { createWebPlatform } from './webPlatform';
+import { acpStore } from '@acp-components/core';
+import { createWebPlatform, cleanupLegacyAcpStorage } from './webPlatform';
+import { useEffect, useMemo, useState } from 'react';
+import type { AgentConfig } from '@acp-components/react';
+import { resolveBootAgents, resolveBootWorkspaces, enabledAgentConfigs } from './webApi';
+import { FolderPickerWizard } from './FolderPickerWizard';
+import { AcpSettingsWizard } from './AcpSettingsWizard';
+import './demoWizards.css';
 
 // In web environments, stdio transport is unavailable (can't spawn child processes).
 // Use WebSocket transport connected to the acp-server backend, which bridges
@@ -54,36 +61,96 @@ import { createWebPlatform } from './webPlatform';
 // For local Electron/Tauri/desktop where stdio works, switch back to:
 //   transport: { type: 'stdio', command: 'opencode', args: ['acp'] }
 
-function AppInner() {
+function AppInner({ agentsOpen, onCloseAgents }: { agentsOpen: boolean; onCloseAgents: () => void }) {
   const activeSessionId = useAcpStore((s) => s.activeSessionId);
   // WorkbenchShell drives the whole layout: the Sidebar (top nav buttons +
   // switchable body + footer) on the left, and a main area that swaps views
-  // based on the active nav item (Sessions → SessionView, Skills → SkillView).
-  // SkillView reads its catalog from the global `skillStore` (via `useSkills`),
-  // so no skill props are passed here. Populate the store with `setSkills`.
+  // based on the active nav item (Sessions → SessionView).
+  //
+  // Skills nav/view are hidden by default (showSkillsNav=false): the demo opts
+  // out of the built-in Skills surface. A host can opt back in by passing
+  // showSkillsNav; SkillView then reads its catalog from the global skillStore.
+  //
+  // The folder picker wizard registers itself as the platform directory picker
+  // on mount; ACP settings open from the Settings menu platform hook.
   return (
     <>
-      <WorkbenchShell sessionId={activeSessionId} />
+      <WorkbenchShell sessionId={activeSessionId} showSkillsNav={false} />
       <PermissionDialog sessionId={activeSessionId} />
       <LoginDialog />
+      <FolderPickerWizard />
+      <AcpSettingsWizard open={agentsOpen} onClose={onCloseAgents} />
     </>
   );
 }
 
-function App() {
+// Boot screen shown while the agent list is resolved from the backend. The
+// AcpProvider only reads its `agents` prop once (at provider creation), so we
+// gate rendering until the configured agents are known — otherwise the provider
+// would boot with zero agents and never (re)connect them.
+function BootLoader({ message }: { message: string }) {
   return (
-    <PlatformProvider platform={createWebPlatform()}>
+    <div className="acp-demo-boot">
+      <div className="acp-demo-boot-spinner" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function App() {
+  // resolvedAgents holds the enabled agents mapped to websocket transports
+  // (/acp?agent=<id>); null while they are still loading from /api/agents.
+  const [resolvedAgents, setResolvedAgents] = useState<AgentConfig[] | null>(null);
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const platform = useMemo(
+    () => createWebPlatform({ openAgentSettings: () => setAgentsOpen(true) }),
+    [],
+  );
+
+  useEffect(() => {
+    // Drop any legacy browser-local mirrors of ACP-derived state so a stale
+    // cache can never be re-seeded into the store. Idempotent; server/ACP is
+    // the sole source of truth from here on.
+    cleanupLegacyAcpStorage();
+
+    let cancelled = false;
+    // Boot is deterministic: resolve agents AND server-known workspaces in
+    // parallel, then seed the store before the provider tree mounts so a fresh
+    // browser sees the server's known workspaces. Both resolvers never reject,
+    // so boot never hangs on a fetch.
+    Promise.all([resolveBootAgents(), resolveBootWorkspaces()])
+      .then(([{ agents, source }, workspaces]) => {
+        if (cancelled) return;
+        // Seed server-known workspace bookmarks into the module-level store
+        // before any agent UI / session reconciliation mounts. addWorkspace is
+        // idempotent (see acpStore), so replaying server paths is safe.
+        const { addWorkspace } = acpStore.getState();
+        for (const ws of workspaces) {
+          if (ws?.path) addWorkspace(ws.path);
+        }
+        if (source !== 'agents') {
+          console.info(`[acp-demo] no configured agents; booting from "${source}" fallback`);
+        }
+        setResolvedAgents(enabledAgentConfigs(agents));
+      })
+      .catch(() => {
+        // Both resolvers never reject, but guard anyway so the UI never hangs.
+        if (!cancelled) setResolvedAgents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (resolvedAgents === null) {
+    return <BootLoader message="Loading agents…" />;
+  }
+
+  return (
+    <PlatformProvider platform={platform}>
       <I18nProvider>
         <AcpProvider
-          agents={[{
-            id: 'opencode',
-            name: 'OpenCode',
-            transport: {
-              type: 'websocket',
-              url: 'ws://127.0.0.1:3100',
-            },
-          }
-          ]}
+          agents={resolvedAgents}
           theme="dark"
           onExtMethod={async (method, params) => {
             console.log(`[ext-method] agent → client: ${method}`, params);
@@ -93,7 +160,7 @@ function App() {
             console.log(`[ext-notification] agent → client: ${method}`, params);
           }}
         >
-          <AppInner />
+          <AppInner agentsOpen={agentsOpen} onCloseAgents={() => setAgentsOpen(false)} />
         </AcpProvider>
       </I18nProvider>
     </PlatformProvider>

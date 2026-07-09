@@ -9,8 +9,10 @@ import { PlatformWorkspacesAuto } from './PlatformWorkspacesAuto';
  * Sits at the very top of the host app (above `I18nProvider` and `AcpProvider`)
  * since both i18n and core need platform capabilities. By default it also
  * mounts:
- *  - {@link PlatformWorkspacesAuto} — loads/saves the workspace list via
- *    `platform.storage('workspaces')` (zero-config persistence);
+ *  - {@link PlatformWorkspacesAuto} — a compatibility no-op for ACP-derived
+ *    workspace/session persistence. Hosts must seed ACP workspaces from their
+ *    authoritative source (the web demo uses `/api/workspaces`) and reconcile
+ *    sessions through ACP `session/list`;
  *  - {@link PlatformFileTreeAuto} — drives the per-workspace file tree from
  *    `platform.fs.readDirectory` / `platform.fs.watchFileTree`;
  *  - {@link PlatformFileViewerAuto} — wires `platform.fs.readFileContent` /

@@ -3,11 +3,14 @@ import {
   SettingOutlined,
   BgColorsOutlined,
   GlobalOutlined,
+  RobotOutlined,
+  FolderOpenOutlined,
 } from '@ant-design/icons';
 import { useI18n } from '../../i18n';
 import { useSettings } from '../../context/SettingsContext';
 import { usePlatform } from '../../context/PlatformContext';
 import { Dropdown } from '../dropdown';
+import { useWorkspaces } from '../../hooks/useWorkspaces';
 import styles from './settings-menu.module.scss';
 
 export interface SettingsMenuProps {
@@ -25,12 +28,41 @@ function ToggleSwitch({ on }: { on: boolean }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Language menu — built-in locales, listed in display order
+// (Korean, English, Chinese). Labels are always shown in their own language,
+// independent of the active UI locale.
+// ---------------------------------------------------------------------------
+const LANGUAGES: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'ko-KR', label: '한국어' },
+  { code: 'en-US', label: 'English' },
+  { code: 'zh-CN', label: '中文' },
+];
+
+/** Map an i18next active-language tag to one of the built-in locale codes. */
+function resolveLanguage(tag: string | undefined): string {
+  if (!tag) return 'en-US';
+  if (tag.startsWith('ko')) return 'ko-KR';
+  if (tag.startsWith('zh')) return 'zh-CN';
+  if (tag.startsWith('en')) return 'en-US';
+  return tag;
+}
+
 export function SettingsMenu({ className }: SettingsMenuProps) {
   const { t, i18n } = useI18n();
   const { theme, setTheme } = useSettings();
-  const { storage } = usePlatform();
+  const { storage, dialogs } = usePlatform();
 
-  const currentLang = i18n.language?.startsWith('zh') ? 'zh-CN' : 'en-US';
+  const { addWorkspace } = useWorkspaces();
+  const currentLang = resolveLanguage(i18n.language);
+  const currentLangLabel =
+    LANGUAGES.find((l) => l.code === currentLang)?.label ?? currentLang;
+
+  // Wizard launch hooks are host-provided and entirely optional. The
+  // corresponding menu items are rendered only when the host implements them,
+  // so a bare component library (no native settings surface) shows nothing.
+  const openAgentSettings = dialogs?.openAgentSettings;
+  const openWorkspacePicker = dialogs?.openWorkspacePicker;
 
   const toggleTheme = useCallback(() => {
     setTheme(theme === 'dark' ? 'light' : 'dark');
@@ -40,6 +72,17 @@ export function SettingsMenu({ className }: SettingsMenuProps) {
     i18n.changeLanguage(lang);
     storage('i18n').setItem('acp-i18n-locale', lang).catch(() => {});
   }, [i18n, storage]);
+
+  const launchWorkspacePicker = useCallback(() => {
+    if (!openWorkspacePicker) return;
+    openWorkspacePicker()
+      .then((path) => {
+        if (path) addWorkspace(path);
+      })
+      .catch((err) => {
+        console.error('[settings] Failed to open workspace picker:', err);
+      });
+  }, [openWorkspacePicker, addWorkspace]);
 
   return (
     <div className={`${styles.acpSettingsMenu}${className ? ` ${className}` : ''}`}>
@@ -71,19 +114,35 @@ export function SettingsMenu({ className }: SettingsMenuProps) {
             <Dropdown.Submenu
               icon={<GlobalOutlined />}
               label={t('settings.language')}
-              value={currentLang === 'zh-CN' ? '中文' : 'English'}
+              value={currentLangLabel}
             >
-              <Dropdown.SubmenuItem
-                label="English"
-                active={currentLang === 'en-US'}
-                onClick={() => switchLanguage('en-US')}
-              />
-              <Dropdown.SubmenuItem
-                label="中文"
-                active={currentLang === 'zh-CN'}
-                onClick={() => switchLanguage('zh-CN')}
-              />
+              {LANGUAGES.map((lang) => (
+                <Dropdown.SubmenuItem
+                  key={lang.code}
+                  label={lang.label}
+                  active={currentLang === lang.code}
+                  onClick={() => switchLanguage(lang.code)}
+                />
+              ))}
             </Dropdown.Submenu>
+
+            {/* ACP agent-settings wizard — only when the host provides it */}
+            {openAgentSettings && (
+              <Dropdown.Item
+                icon={<RobotOutlined />}
+                label={t('settings.agentSettings')}
+                onClick={() => openAgentSettings()}
+              />
+            )}
+
+            {/* Workspace-picker wizard — only when the host provides it */}
+            {openWorkspacePicker && (
+              <Dropdown.Item
+                icon={<FolderOpenOutlined />}
+                label={t('settings.workspacePicker')}
+                onClick={launchWorkspacePicker}
+              />
+            )}
           </Dropdown.Section>
         </Dropdown.Content>
       </Dropdown>

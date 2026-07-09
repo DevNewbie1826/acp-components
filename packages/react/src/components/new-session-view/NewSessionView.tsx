@@ -144,6 +144,12 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
   }, [agentId]);
 
   const hasAgent = agentList.length > 0;
+  const sendDisabledReason = !cwd && !defaultCwd
+    ? t('newSession.noWorkspaces')
+    : !agentId && !defaultAgentId
+      ? t('newSession.noAgents')
+      : undefined;
+
 
   // Workspace change: the dropdown also carries a "pick a folder…" entry that
   // opens the native directory picker instead of selecting an existing one.
@@ -179,32 +185,32 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
     async (blocks: ContentBlock[]) => {
       const activeCwd = cwd ?? defaultCwd ?? '';
       const activeAgentId = agentId ?? defaultAgentId;
-      if (!activeAgentId) return;
-      setComposerValue('');
+      if (!activeAgentId) throw new Error('No agent selected');
       setSubmitting(true);
       try {
         const id = await createSession(activeAgentId, activeCwd);
         setActiveSession(id);
         const client = getClient(activeAgentId);
-        if (client) {
-          // Apply the user's model/mode selection before the first prompt.
-          // Both ride the configOption channel (category=model/mode select);
-          // failures are non-fatal — the turn still sends with the defaults.
-          try {
-            if (modelOption && modelValue && modelValue !== modelOption.currentValue) {
-              await setSessionConfigOption(client, id, modelOption.id, modelValue);
-            }
-            if (modeOption && modeValue && modeValue !== modeOption.currentValue) {
-              await setSessionConfigOption(client, id, modeOption.id, modeValue);
-            }
-          } catch (cfgErr) {
-            console.warn('Failed to apply model/mode selection:', cfgErr);
+        if (!client) throw new Error(`Agent ${activeAgentId} client not found`);
+        // Apply the user's model/mode selection before the first prompt. Both
+        // ride the configOption channel (category=model/mode select); failures
+        // are non-fatal — the turn still sends with the defaults.
+        try {
+          if (modelOption && modelValue && modelValue !== modelOption.currentValue) {
+            await setSessionConfigOption(client, id, modelOption.id, modelValue);
           }
-          await sendPrompt(client, id, blocks);
+          if (modeOption && modeValue && modeValue !== modeOption.currentValue) {
+            await setSessionConfigOption(client, id, modeOption.id, modeValue);
+          }
+        } catch (cfgErr) {
+          console.warn('Failed to apply model/mode selection:', cfgErr);
         }
+        await sendPrompt(client, id, blocks);
+        setComposerValue('');
         onSubmitted?.(id);
       } catch (err) {
         console.error('Failed to start new session:', err);
+        throw err;
       } finally {
         setSubmitting(false);
       }
@@ -235,6 +241,7 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
             onSend={handleSend}
             isStreaming={submitting}
             promptCapabilities={promptCapabilities}
+            sendDisabledReason={sendDisabledReason}
             placeholder={t('newSession.placeholder')}
           />
         )}

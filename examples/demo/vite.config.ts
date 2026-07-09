@@ -15,9 +15,15 @@ export default defineConfig({
     },
   },
   server: {
+    allowedHosts: ['au-m1.system24.net'],
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:3100',
+        target: 'http://127.0.0.1:25005',
+        changeOrigin: true,
+      },
+      '/acp': {
+        target: 'ws://127.0.0.1:25005',
+        ws: true,
         changeOrigin: true,
       },
     },

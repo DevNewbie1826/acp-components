@@ -18,6 +18,46 @@
   background: var(--acp-color-bg-primary);
 }
 
+.acp-workbench-shell__mobile-toolbar-content {
+  display: flex;
+  align-items: center;
+  gap: var(--acp-space-3);
+  width: 100%;
+  padding: 0 max(var(--acp-space-3), env(safe-area-inset-right)) 0 max(var(--acp-space-3), env(safe-area-inset-left));
+}
+
+.acp-workbench-shell__mobile-menu-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--acp-color-border-subtle);
+  border-radius: var(--acp-radius-md);
+  background: var(--acp-color-bg-secondary);
+  color: var(--acp-color-text-primary);
+  cursor: pointer;
+  transition:
+    background var(--acp-duration-fast) var(--acp-ease-out),
+    border-color var(--acp-duration-fast) var(--acp-ease-out);
+
+  &:hover {
+    background: var(--acp-color-bg-hover);
+    border-color: var(--acp-color-border-accent);
+  }
+}
+
+.acp-workbench-shell__mobile-title {
+  min-width: 0;
+  color: var(--acp-color-text-primary);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 // ---------------------------------------------------------------------------
 // When SkillView is rendered in the main area (vs. the narrow sidebar), give
 // it a max-width reading column + comfortable padding so cards don't stretch

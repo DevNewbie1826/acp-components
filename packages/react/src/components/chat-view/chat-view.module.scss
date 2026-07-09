@@ -35,6 +35,53 @@
   height: 100%;
 }
 
+.acp-load-older-history {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.acp-load-older-history__button {
+  border: 1px solid var(--acp-color-border-subtle);
+  border-radius: 999px;
+  background: var(--acp-color-bg-secondary);
+  color: var(--acp-color-text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 12px;
+  box-shadow: var(--acp-shadow-sm);
+  pointer-events: auto;
+
+  &:not(:disabled) {
+    cursor: pointer;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.72;
+  }
+}
+
+.acp-load-older-history__reason {
+  max-width: 360px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--acp-color-bg-secondary) 88%, transparent);
+  color: var(--acp-color-text-muted);
+  font-size: 11px;
+  line-height: 1.2;
+  padding: 4px 10px;
+  text-align: center;
+  pointer-events: none;
+}
+
+
 // ── Virtuoso Item Wrapper ─────────────────────────────────────────────
 .acp-virtuoso-item {
   display: flex;
@@ -228,6 +275,17 @@
   width: 100%;
   margin: 0 auto;
   padding: 10px 20px;
+}
+
+.acp-chat-recovery-banner {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--acp-color-border-subtle);
+  border-radius: var(--acp-radius-sm);
+  background: var(--acp-color-bg-secondary);
+  color: var(--acp-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 // ── Footer ──────────────────────────────────────────────────────────────

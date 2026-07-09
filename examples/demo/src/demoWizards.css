@@ -1,0 +1,404 @@
+/* Demo wizard styles — simple modal panels for the ACP settings wizard and the
+ * folder browsing wizard. Plain CSS imported as a side effect by main.tsx.
+ * Theme-aware via the [data-acp-theme] attribute AcpProvider sets on <body>. */
+
+.acp-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.acp-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 92vw);
+  max-height: 86vh;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+
+.acp-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.12));
+}
+.acp-modal-header h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.acp-modal-body {
+  padding: 12px 16px;
+  overflow: auto;
+  flex: 1 1 auto;
+}
+
+.acp-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.12));
+}
+
+.acp-modal-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Buttons */
+.acp-btn {
+  font: inherit;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.2));
+  background: var(--acp-demo-btn-bg, #f4f4f5);
+  color: var(--acp-demo-fg, #1f2328);
+  cursor: pointer;
+}
+.acp-btn:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
+.acp-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.acp-btn-primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #fff;
+}
+.acp-btn-danger {
+  color: #b91c1c;
+}
+.acp-icon-btn {
+  font: inherit;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: inherit;
+}
+.acp-icon-btn:hover {
+  background: var(--acp-demo-hover, rgba(0, 0, 0, 0.08));
+}
+.acp-link-btn {
+  font: inherit;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.acp-link-btn:disabled {
+  color: var(--acp-demo-muted, #6b7280);
+  cursor: not-allowed;
+}
+.acp-chip {
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.2));
+  background: var(--acp-demo-btn-bg, #f4f4f5);
+  color: var(--acp-demo-fg, #1f2328);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.acp-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Generic helpers */
+.acp-muted {
+  color: var(--acp-demo-muted, #6b7280);
+  font-size: 13px;
+}
+.acp-error {
+  color: #b91c1c;
+  background: rgba(185, 28, 28, 0.08);
+  border: 1px solid rgba(185, 28, 28, 0.25);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+
+/* Folder picker */
+.acp-folder-modal {
+  width: min(720px, 94vw);
+}
+
+/* The folder body is a column whose only scroll region is the entry list: the
+ * cwd row, quick chips and error stay fixed while the list flexes to fill the
+ * remaining modal height and scrolls on its own. min-height:0 lets it shrink
+ * below its content so scrolling stays contained to the list, never the body. */
+.acp-modal-body.acp-folder-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.acp-folder-cwd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex: 0 0 auto;
+}
+.acp-folder-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Quick chips wrap; with many bookmarks they scroll inside this strip instead
+ * of pushing the entry list off-screen. */
+.acp-folder-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  max-height: 84px;
+  overflow: auto;
+  flex: 0 0 auto;
+}
+
+.acp-folder-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Rows are flex rows with a fixed-width icon and a truncating name so many
+ * entries never overlap, the row height stays stable, and long names ellipsize
+ * without covering their neighbors. */
+.acp-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  font-size: 13px;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: none;
+  border-bottom: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.06));
+  background: transparent;
+  color: var(--acp-demo-fg, #1f2328);
+  cursor: pointer;
+}
+.acp-folder-row:hover {
+  background: var(--acp-demo-hover, rgba(0, 0, 0, 0.05));
+}
+.acp-folder-row.is-file {
+  cursor: default;
+  color: var(--acp-demo-muted, #6b7280);
+}
+.acp-folder-row.is-file:hover {
+  background: transparent;
+}
+/* Selected (focused) row: a tinted background plus a left accent bar so the
+ * selection reads clearly in both light and dark themes. */
+.acp-folder-row.is-selected,
+.acp-folder-row.is-selected:hover {
+  background: var(--acp-demo-select, rgba(37, 99, 235, 0.14));
+  box-shadow: inset 3px 0 0 var(--acp-demo-select-accent, #2563eb);
+}
+.acp-folder-row-icon {
+  flex: 0 0 auto;
+  width: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+}
+.acp-folder-row-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acp-folder-selected {
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--acp-demo-muted, #6b7280);
+}
+
+/* Agent settings list */
+.acp-agent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.acp-agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+}
+.acp-agent-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.acp-agent-name {
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.acp-agent-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  background: var(--acp-demo-hover, rgba(0, 0, 0, 0.06));
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 400;
+}
+.acp-agent-cmd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--acp-demo-muted, #6b7280);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acp-agent-actions {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.acp-tag {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(234, 88, 12, 0.15);
+  color: #c2410c;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.acp-presets {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Agent form */
+.acp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.acp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.acp-field > span {
+  color: var(--acp-demo-muted, #6b7280);
+}
+.acp-field input[type='text'],
+.acp-field input:not([type]),
+.acp-field textarea {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--acp-demo-border, rgba(0, 0, 0, 0.2));
+  border-radius: 6px;
+  background: var(--acp-demo-input-bg, #fff);
+  color: var(--acp-demo-fg, #1f2328);
+}
+.acp-field-inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.acp-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+
+/* Boot loader (rendered before providers while agents load) */
+.acp-demo-boot {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #0b0d12;
+  color: #e5e7eb;
+}
+.acp-demo-boot-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.2);
+  border-top-color: #2563eb;
+  animation: acp-demo-spin 0.8s linear infinite;
+}
+@keyframes acp-demo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Dark theme (AcpProvider sets data-acp-theme="dark" on <body>). */
+body[data-acp-theme='dark'] {
+  --acp-demo-fg: #e5e7eb;
+  --acp-demo-muted: #9ca3af;
+  --acp-demo-border: rgba(255, 255, 255, 0.12);
+  --acp-demo-hover: rgba(255, 255, 255, 0.08);
+  --acp-demo-btn-bg: #1f2937;
+  --acp-demo-input-bg: #111827;
+  --acp-demo-select: rgba(96, 165, 250, 0.20);
+  --acp-demo-select-accent: #60a5fa;
+}
+body[data-acp-theme='dark'] .acp-modal {
+  background: #0f1217;
+  color: #e5e7eb;
+}
+body[data-acp-theme='light'] .acp-modal {
+  background: #fff;
+  color: #1f2328;
+}

@@ -9,6 +9,15 @@ import { ToolCallCard } from './ToolCallCard';
 import { ThoughtView } from './ThoughtView';
 import { PlanView } from './PlanView';
 import styles from './chat-view.module.scss';
+import { formatMessageTimestamp } from './formatTimestamp';
+
+const agentTimestampStyle: React.CSSProperties = {
+  fontSize: '11px',
+  color: 'var(--acp-color-text-muted)',
+  marginTop: '8px',
+  display: 'block',
+  lineHeight: 1.4,
+};
 
 export interface MessageBubbleProps {
   sessionId: SessionId | null;
@@ -156,7 +165,10 @@ const AgentMessage = React.memo(function AgentMessage({
 });
 
 export const MessageBubble = React.memo(function MessageBubble({ sessionId, messages, isStreaming = false, onNavigateFile }: MessageBubbleProps) {
+  const { t, i18n } = useI18n();
   const lastIdx = messages.length - 1;
+  const lastMessage = messages[lastIdx];
+  const timeLabel = lastMessage?.timestamp ? formatMessageTimestamp(lastMessage.timestamp, i18n.language) : '';
 
   return (
     <div className={`${styles.acpMessageBubble} ${styles.acpMessageBubbleAgent}`}>
@@ -170,6 +182,15 @@ export const MessageBubble = React.memo(function MessageBubble({ sessionId, mess
             onNavigateFile={onNavigateFile}
           />
         ))}
+        {timeLabel && (
+          <time
+            style={agentTimestampStyle}
+            dateTime={lastMessage?.timestamp ? new Date(lastMessage.timestamp).toISOString() : undefined}
+            aria-label={t('message.receivedAt', { time: timeLabel })}
+          >
+            {timeLabel}
+          </time>
+        )}
       </div>
     </div>
   );

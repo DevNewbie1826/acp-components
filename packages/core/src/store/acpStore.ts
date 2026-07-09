@@ -20,6 +20,88 @@ function createWorkspace(cwd: string): WorkspaceState {
   return { cwd, sessions: new Map(), sessionListCursors: new Map() };
 }
 
+/**
+ * Canonicalize a workspace cwd so the same logical directory always maps to a
+ * single workspace key, regardless of trailing slashes, duplicated separators,
+ * or `.`/`..` segments (backslashes are tolerated for Windows-style paths).
+ *
+ * This keeps reconnect / app-reload reconciliation consistent: a session the
+ * server lists under `/acp/` (or `/a/./b`) rejoins the workspace keyed by `/acp`
+ * (or `/a/b`) instead of forking a second workspace, and persisted local
+ * metadata is merged rather than hidden behind a key mismatch.
+ */
+function normalizeCwd(cwd: string): string {
+  if (!cwd) return cwd;
+  const fwd = cwd.replace(/\\/g, '/');
+  const leadingSlash = fwd.startsWith('/');
+  const stack: string[] = [];
+  for (const part of fwd.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      stack.pop();
+      continue;
+    }
+    stack.push(part);
+  }
+  const joined = stack.join('/');
+  return leadingSlash ? `/${joined}` : joined;
+}
+
+/**
+ * Read the server-reported "running" flag from a `SessionInfo._meta`.
+ *
+ * GJC stamps a listed session's runtime state on the ACP-reserved `_meta`
+ * under `running` (legacy/alias: `gjcRunning`). This bridges that untyped
+ * metadata into the typed `SessionMeta.running` boolean WITHOUT inventing a
+ * new ACP protocol field — `_meta` is the spec-blessed extensibility channel,
+ * so we only read, never write, well-known keys.
+ *
+ * Returns `undefined` when no flag is present so a later, richer observation is
+ * preserved rather than clobbered to `false`.
+ */
+function runningFromMeta(
+  meta: { _meta?: Record<string, unknown> | null } | undefined | null,
+): boolean | undefined {
+  const m = meta?._meta;
+  if (!m) return undefined;
+  if (m.running === true || m.gjcRunning === true) return true;
+  if (m.running === false || m.gjcRunning === false) return false;
+  return undefined;
+}
+
+/**
+ * Derive an active session id from a FRESH `session/list` result, WITHOUT
+ * consulting localStorage.
+ *
+ * Reconnects preserve the existing in-memory active session when it still
+ * exists in the server list. Cold boots with multiple server sessions do NOT
+ * auto-select "latest" or "running" metadata: listed sessions can include
+ * huge synthetic recovery sessions or stale running hints, and automatically
+ * loading one can make GJC look broken before the user chooses a conversation.
+ * A single listed session is safe to select because there is no ambiguity.
+ */
+export function deriveActiveSessionId(
+  listed: ReadonlyArray<SessionInfo>,
+  currentActiveId: SessionId | null,
+): SessionId | null {
+  if (listed.length === 0) return null;
+
+  // 1. Existing in-memory active, if still present in the fresh list.
+  if (currentActiveId !== null) {
+    for (const s of listed) {
+      if (s.sessionId === currentActiveId) return currentActiveId;
+    }
+  }
+
+  // 2. Cold boot with exactly one server-listed session: no ambiguous choice.
+  if (listed.length === 1) return listed[0].sessionId;
+
+  // 3. Multiple cold-boot candidates: show the authoritative session list, but
+  // do not auto-load a possibly huge/stale session just because it is newest or
+  // carries a server running hint.
+  return null;
+}
+
 interface AcpStoreState {
   agents: Map<string, AgentConnection>;
   workspaces: Map<string, WorkspaceState>;
@@ -35,10 +117,30 @@ interface AcpStoreState {
 
   setSessions: (sessions: SessionInfo[], agentId: string, cwd: string) => void;
   appendSessions: (sessions: SessionInfo[], agentId: string, cwd: string, nextCursor: string | null) => void;
+  /**
+   * Reconcile a session list against locally-known sessions WITHOUT deleting
+   * local/active/persisted metadata. Listed sessions are refreshed (server
+   * metadata updated, local-only fields preserved) and marked `unverified`
+   * (known to exist, not loaded locally). A previously-known session for this
+   * agent that is missing from a *complete* list (no `nextCursor`) is
+   * definitively absent and marked `expired` — its local metadata is retained
+   * for recovery rather than removed. Pagination cursors are respected: a
+   * missing session is only downgraded once the full list has been fetched.
+   */
+  reconcileSessions: (sessions: SessionInfo[], agentId: string, cwd: string, nextCursor: string | null) => void;
+  /**
+   * Mark every non-loaded session for `agentId` in workspace `cwd` as
+   * `unverified`, preserving local/persisted shells across a transient failure
+   * (agent unreachable, `session/list` rejected). Loaded/active sessions are
+   * left untouched so a user's current session is never downgraded by a flaky
+   * reconnect. Never fakes success: state honestly reflects "could not verify".
+   */
+  markSessionsUnverified: (agentId: string, cwd: string) => void;
   addSession: (session: SessionMeta) => void;
   removeSession: (id: SessionId) => void;
   updateSession: (id: SessionId, update: Partial<SessionMeta>) => void;
   setActiveSession: (id: SessionId | null) => void;
+
 
   setAuthRequired: (agentId: string) => void;
   clearAuthRequired: () => void;
@@ -54,15 +156,17 @@ export const acpStore = createStore<AcpStoreState>((set) => ({
 
   addWorkspace: (cwd) =>
     set((state) => {
-      if (state.workspaces.has(cwd)) return state;
+      const norm = normalizeCwd(cwd);
+      if (state.workspaces.has(norm)) return state;
       const next = new Map(state.workspaces);
-      next.set(cwd, createWorkspace(cwd));
+      next.set(norm, createWorkspace(norm));
       return { workspaces: next };
     }),
 
   removeWorkspace: (cwd) =>
     set((state) => {
-      const ws = state.workspaces.get(cwd);
+      const norm = normalizeCwd(cwd);
+      const ws = state.workspaces.get(norm);
       if (!ws) return state;
 
       // If the global active session belongs to this workspace, clear it
@@ -72,7 +176,7 @@ export const acpStore = createStore<AcpStoreState>((set) => ({
       }
 
       const next = new Map(state.workspaces);
-      next.delete(cwd);
+      next.delete(norm);
 
       if (activeSessionId !== state.activeSessionId) {
         return { workspaces: next, activeSessionId: null };
@@ -142,8 +246,9 @@ export const acpStore = createStore<AcpStoreState>((set) => ({
 
   setSessions: (sessions, agentId, cwd) =>
     set((state) => {
+      const norm = normalizeCwd(cwd);
       const next = new Map(state.workspaces);
-      const ws = next.get(cwd);
+      const ws = next.get(norm);
       if (!ws) return state;
       const nextSessions = new Map(ws.sessions);
       for (const [sid, meta] of ws.sessions) {
@@ -153,32 +258,41 @@ export const acpStore = createStore<AcpStoreState>((set) => ({
         nextSessions.set(s.sessionId, {
           id: s.sessionId,
           title: s.title ?? undefined,
-          cwd: s.cwd,
+          cwd: normalizeCwd(s.cwd),
           updatedAt: s.updatedAt ?? undefined,
           agentId,
           loaded: false,
+          running: runningFromMeta(s),
         });
       }
       const cursors = new Map(ws.sessionListCursors);
       cursors.delete(agentId);
-      next.set(cwd, { ...ws, sessions: nextSessions, sessionListCursors: cursors });
+      next.set(norm, { ...ws, sessions: nextSessions, sessionListCursors: cursors });
       return { workspaces: next };
     }),
 
   appendSessions: (sessions, agentId, cwd, nextCursor) =>
     set((state) => {
+      const norm = normalizeCwd(cwd);
       const next = new Map(state.workspaces);
-      const ws = next.get(cwd);
+      const ws = next.get(norm);
       if (!ws) return state;
       const nextSessions = new Map(ws.sessions);
       for (const s of sessions) {
+        const existing = nextSessions.get(s.sessionId);
         nextSessions.set(s.sessionId, {
           id: s.sessionId,
-          title: s.title ?? undefined,
-          cwd: s.cwd,
-          updatedAt: s.updatedAt ?? undefined,
-          agentId,
-          loaded: false,
+          title: s.title ?? existing?.title ?? undefined,
+          cwd: normalizeCwd(s.cwd),
+          updatedAt: s.updatedAt ?? existing?.updatedAt ?? undefined,
+          agentId: existing?.agentId ?? agentId,
+          loaded: existing?.loaded ?? false,
+          status: existing?.loaded ? 'loaded' : (existing?.status ?? 'unverified'),
+          disabledReason: existing?.disabledReason,
+          pendingPrompt: existing?.pendingPrompt,
+          hasPendingPermission: existing?.hasPendingPermission,
+          running: runningFromMeta(s) ?? existing?.running,
+          inFlightPrompt: existing?.inFlightPrompt,
         });
       }
       const cursors = new Map(ws.sessionListCursors);
@@ -187,18 +301,115 @@ export const acpStore = createStore<AcpStoreState>((set) => ({
       } else {
         cursors.delete(agentId);
       }
-      next.set(cwd, { ...ws, sessions: nextSessions, sessionListCursors: cursors });
+      next.set(norm, { ...ws, sessions: nextSessions, sessionListCursors: cursors });
+      return { workspaces: next };
+    }),
+  reconcileSessions: (sessions, agentId, cwd, nextCursor) =>
+    set((state) => {
+      const norm = normalizeCwd(cwd);
+      const next = new Map(state.workspaces);
+      const ws = next.get(norm);
+      if (!ws) return state;
+      const nextSessions = new Map(ws.sessions);
+      const listedIds = new Set<string>();
+
+      // Refresh/add listed sessions while preserving local-only fields
+      // (agentId, loaded, pendingPrompt) we already knew about.
+      for (const s of sessions) {
+        listedIds.add(s.sessionId);
+        const existing = nextSessions.get(s.sessionId);
+        nextSessions.set(s.sessionId, {
+          id: s.sessionId,
+          title: s.title ?? existing?.title ?? undefined,
+          cwd: normalizeCwd(s.cwd),
+          updatedAt: s.updatedAt ?? existing?.updatedAt ?? undefined,
+          agentId: existing?.agentId ?? agentId,
+          loaded: existing?.loaded ?? false,
+          // A session present in the list is confirmed to exist on the agent:
+          // clear stale expired/unavailable/unverified markers. Preserve
+          // active loaded/loading/recovering states; everything else resolves
+          // to `unverified` (known to exist, not loaded locally).
+          status:
+            existing?.status === 'loaded'
+              ? 'loaded'
+              : existing?.status === 'loading'
+                ? 'loading'
+                : existing?.status === 'recovering'
+                  ? 'recovering'
+                  : 'unverified',
+          disabledReason: undefined,
+          pendingPrompt: existing?.pendingPrompt,
+          hasPendingPermission: existing?.hasPendingPermission,
+          running: runningFromMeta(s) ?? existing?.running,
+          inFlightPrompt: existing?.inFlightPrompt,
+        });
+      }
+
+      // A previously-known session for this agent that is missing from a
+      // COMPLETE list (no nextCursor) is definitively absent on the agent.
+      // Mark it `expired` — local/persisted metadata is RETAINED for recovery
+      // rather than deleted, so the UI can offer to fork/recreate. Actively
+      // loaded sessions are left untouched: list filtering may legitimately omit
+      // an active local session, and we never blindly drop a session the user is
+      // currently working in. A paginated (incomplete) list downgrades nothing.
+      if (!nextCursor) {
+        for (const [sid, meta] of ws.sessions) {
+          if (meta.agentId !== agentId) continue;
+          if (listedIds.has(sid)) continue;
+          const cur = nextSessions.get(sid);
+          if (!cur) continue;
+          if (cur.loaded) continue;
+          nextSessions.set(sid, {
+            ...cur,
+            status: 'expired',
+            disabledReason: cur.disabledReason ?? 'Session no longer exists on the agent',
+          });
+        }
+      }
+
+      const cursors = new Map(ws.sessionListCursors);
+      if (nextCursor) {
+        cursors.set(agentId, nextCursor);
+      } else {
+        cursors.delete(agentId);
+      }
+      next.set(norm, { ...ws, sessions: nextSessions, sessionListCursors: cursors });
+      return { workspaces: next };
+    }),
+
+  markSessionsUnverified: (agentId, cwd) =>
+    set((state) => {
+      const norm = normalizeCwd(cwd);
+      const ws = state.workspaces.get(norm);
+      if (!ws) return state;
+      let changed = false;
+      const nextSessions = new Map(ws.sessions);
+      for (const [sid, meta] of ws.sessions) {
+        if (meta.agentId !== agentId) continue;
+        // Never downgrade a session the user is actively working in.
+        if (meta.loaded) continue;
+        changed = true;
+        nextSessions.set(sid, {
+          ...meta,
+          status: 'unverified',
+          disabledReason: meta.disabledReason ?? 'Session could not be verified against the agent',
+        });
+      }
+      if (!changed) return state;
+      const next = new Map(state.workspaces);
+      next.set(norm, { ...ws, sessions: nextSessions });
       return { workspaces: next };
     }),
 
   addSession: (session) =>
     set((state) => {
+      const norm = normalizeCwd(session.cwd);
       const next = new Map(state.workspaces);
-      const ws = next.get(session.cwd);
+      const ws = next.get(norm);
       if (!ws) return state;
       const nextSessions = new Map(ws.sessions);
-      nextSessions.set(session.id, session);
-      next.set(session.cwd, { ...ws, sessions: nextSessions });
+      nextSessions.set(session.id, { ...session, cwd: norm });
+      next.set(norm, { ...ws, sessions: nextSessions });
       return { workspaces: next };
     }),
 

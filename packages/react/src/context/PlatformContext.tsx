@@ -56,6 +56,18 @@ export interface Dialogs {
   openFilePicker(opts?: { directory?: boolean; title?: string }): Promise<string | null>;
   /** Show a host notification (toast / system notification). */
   notify(title: string, description?: string, href?: string): Promise<void>;
+  /**
+   * Launch the ACP agent-settings wizard. A host that ships a native settings
+   * surface (e.g. the web demo's multi-agent config dialog) implements this;
+   * others omit it, and the UI hides the corresponding entry point. Optional
+   * `agentId` pre-selects an agent when the host supports it.
+   */
+  openAgentSettings?(opts?: { agentId?: string }): void;
+  /**
+   * Launch the workspace-picker wizard. Optional — a host without a native
+   * workspace-selection wizard omits it, and the UI hides the entry point.
+   */
+  openWorkspacePicker?(): Promise<string | null>;
 }
 
 /**
@@ -175,9 +187,9 @@ export interface PlatformProviderProps {
   children: ReactNode;
   /**
    * When `true` (default), mount `<PlatformWorkspacesAuto />` inside the
-   * provider so the workspace list is loaded from / saved to
-   * `platform.storage('workspaces')` automatically — zero-config. Set `false`
-   * when the host wires its own workspace persistence (or none).
+   * provider. The component is a compatibility no-op for ACP-derived state:
+   * hosts must hydrate workspaces from an authoritative server/source and
+   * sessions from ACP, not from `platform.storage('workspaces')`.
    */
   autoWorkspaces?: boolean;
   /**

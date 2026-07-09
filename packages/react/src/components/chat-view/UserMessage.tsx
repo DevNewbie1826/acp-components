@@ -6,10 +6,19 @@ import { useI18n } from '../../i18n';
 import { Markdown } from '../markdown';
 import { UserMessageActions } from './UserMessageActions';
 import styles from './user-message.module.scss';
+import { formatMessageTimestamp } from './formatTimestamp';
+
+const userTimestampStyle: React.CSSProperties = {
+  fontSize: '11px',
+  color: 'var(--acp-color-text-muted)',
+  marginTop: '4px',
+  width: '100%',
+  textAlign: 'right',
+  lineHeight: 1.4,
+};
 
 export interface UserMessageProps {
   message: Message;
-  onEdit?: (text: string) => void;
 }
 
 interface ParsedContent {
@@ -76,12 +85,13 @@ function renderAttachment(block: ContentBlock) {
   }
 }
 
-export const UserMessage = React.memo(function UserMessage({ message, onEdit }: UserMessageProps) {
-  const { t } = useI18n();
+export const UserMessage = React.memo(function UserMessage({ message }: UserMessageProps) {
+  const { t, i18n } = useI18n();
   const { textBlocks, attachmentBlocks, textContent } = useMemo(
     () => parseContent(message),
     [message]
   );
+  const timeLabel = message.timestamp ? formatMessageTimestamp(message.timestamp, i18n.language) : '';
 
   return (
     <div className={styles.acpUserMessage}>
@@ -96,8 +106,17 @@ export const UserMessage = React.memo(function UserMessage({ message, onEdit }: 
           return <Markdown key={i}>{text}</Markdown>;
         })}
       </div>
-      {onEdit && textContent && (
-        <UserMessageActions textContent={textContent} onEdit={onEdit} />
+        {timeLabel && (
+          <time
+            style={userTimestampStyle}
+            dateTime={message.timestamp ? new Date(message.timestamp).toISOString() : undefined}
+            aria-label={t('message.sentAt', { time: timeLabel })}
+          >
+            {timeLabel}
+          </time>
+        )}
+      {textContent && (
+        <UserMessageActions textContent={textContent} />
       )}
       {message.stopReason && (
         <div className={styles.acpUserMessageStopReason}>{t(`stopReason.${message.stopReason}`)}</div>

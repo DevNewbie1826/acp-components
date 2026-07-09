@@ -273,6 +273,7 @@
   }
 }
 
+
 // ---------------------------------------------------------------------------
 // Workspace group
 // ---------------------------------------------------------------------------
@@ -538,6 +539,44 @@
     &:disabled {
       opacity: 0.5;
       cursor: not-allowed;
+    }
+  }
+}
+
+@media (max-width: 760px) {
+  .acp-session-list {
+    &__header {
+      padding: var(--acp-space-4) var(--acp-space-4) var(--acp-space-3);
+    }
+
+    &__items {
+      padding: 0 var(--acp-space-2) var(--acp-space-3);
+    }
+  }
+
+  .acp-session-item {
+    min-height: 48px;
+    padding: var(--acp-space-3) var(--acp-space-2) var(--acp-space-3) var(--acp-space-8);
+
+    &__fork,
+    &__delete {
+      width: 32px;
+      height: 32px;
+      opacity: 1;
+    }
+  }
+
+  .acp-session-workspace-header {
+    min-height: 40px;
+  }
+
+  .acp-session-agent-header {
+    min-height: 34px;
+
+    &__add {
+      width: 32px;
+      height: 32px;
+      opacity: 1;
     }
   }
 }

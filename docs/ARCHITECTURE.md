@@ -75,7 +75,7 @@ acpStore
 
 Provider 是宿主进入组件库的主入口：
 
-- 输入：`agents: AgentConfig[]`（每位 Agent 含 id、name、transport、clientInfo、clientCapabilities）、`theme`、扩展方法回调（`onExtMethod` / `onExtNotification`）。工作区初始状态不由 `AcpProvider` 提供——由 `<PlatformWorkspacesAuto>`（挂在 `<PlatformProvider>` 内）从 `platform.storage('workspaces')` 自动加载恢复。
+- 输入：`agents: AgentConfig[]`（每位 Agent 含 id、name、transport、clientInfo、clientCapabilities）、`theme`、扩展方法回调（`onExtMethod` / `onExtNotification`）。工作区初始状态不由 `AcpProvider` 提供，也不从浏览器 storage 恢复；宿主必须从权威来源注入（web demo 使用 `/api/workspaces`），会话状态再通过 ACP `session/list` 新鲜同步。`<PlatformWorkspacesAuto>` 仅保留为兼容 no-op。
 - 行为：并行建立多条连接、各自 initialize、注册各自的 session update、注册权限和文件回调、同步 store。
 - 输出：ready 后通过 Context 提供 `getClient(agentId)`、agents 列表、workspaces 及管理工作区/Agent 的 action 给 React 组件树。
 

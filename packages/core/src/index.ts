@@ -4,6 +4,8 @@ export { StdioTransport, HttpTransport, WebSocketTransport } from './transport';
 export type { AcpTransport, Stream, AnyMessage } from './transport';
 export { acpStore, findWorkspaceBySession } from './store/acpStore';
 export { sessionStore } from './store/sessionStore';
+export { agentNoticeStore } from './store/agentNoticeStore';
+export type { AgentNotice, AgentNoticeKind } from './store/agentNoticeStore';
 export { fileTreeStore, findNodeByPath } from './store/fileTreeStore';
 export type { WorkspaceFileTreeState } from './store/fileTreeStore';
 export { fileViewerStore } from './store/fileViewerStore';
@@ -17,8 +19,11 @@ export { skillStore } from './store/skillStore';
 export type { Skill, SkillStoreState } from './store/skillStore';
 export { createAcpProvider } from './provider';
 export type { MultiAgentProviderOptions, MultiAgentProviderInstance } from './provider';
-export { createSession, loadSession, selectSession, closeSession, deleteSession, forkSession, refreshSessions, loadMoreSessions, setSessionConfigOption, authenticate, authenticateWithEnv } from './actions/sessions';
-export { sendPrompt, cancelPrompt } from './actions/prompt';
+export { dispatchInternalExtNotification } from './provider';
+export { SUBAGENT_TOOL_NAMES, isActiveTool, isSubagentToolName, deriveSessionActivity } from './derive/activity';
+export type { DeriveSessionActivityInput } from './derive/activity';
+export { createSession, loadSession, selectSession, closeSession, deleteSession, discardLocalSession, forkSession, refreshSessions, loadMoreSessions, setSessionConfigOption, authenticate, authenticateWithEnv } from './actions/sessions';
+export { sendPrompt, steerPrompt, cancelPrompt } from './actions/prompt';
 export { respondToPermission, denyPermission } from './actions/permission';
 export { callExtMethod, sendExtNotification } from './actions/extensions';
 export { loadFileTree, expandDirectory, collapseDirectory, refreshFileTree, refreshNode } from './actions/fileTree';
@@ -34,6 +39,8 @@ export type {
   TransportConfig,
   PermissionRequest,
   SessionMeta,
+  SessionStatus,
+  SessionActivity,
   AgentConfig,
   AgentConnection,
   WorkspaceState,

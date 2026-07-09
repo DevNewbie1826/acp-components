@@ -8,6 +8,9 @@ export interface WorkbenchProps {
   sidebar?: React.ReactNode;
   main?: React.ReactNode;
   panel?: React.ReactNode;
+  mobileSidebarOpen?: boolean;
+  mobileToolbar?: React.ReactNode;
+  onMobileSidebarBackdropClick?: () => void;
   className?: string;
   /** Initial sidebar width in pixels (default: 260) */
   sidebarWidth?: number;
@@ -40,6 +43,9 @@ export function Workbench({
   maxPanelWidth = 600,
   onSidebarWidthChange,
   onPanelWidthChange,
+  mobileSidebarOpen = false,
+  mobileToolbar,
+  onMobileSidebarBackdropClick,
 }: WorkbenchProps) {
   const hasPanel = !!panel;
   const { t } = useI18n();
@@ -62,10 +68,23 @@ export function Workbench({
 
   return (
     <div
-      className={`${styles.acpWorkbench}${className ? ` ${className}` : ''}`}
+      className={`${styles.acpWorkbench}${mobileSidebarOpen ? ` ${styles.acpWorkbenchMobileSidebarOpen}` : ''}${className ? ` ${className}` : ''}`}
       role="application"
       aria-label={t('workbench.ariaLabel')}
     >
+      {mobileToolbar && (
+        <div className={styles.acpWorkbenchMobileToolbar}>
+          {mobileToolbar}
+        </div>
+      )}
+      {mobileSidebarOpen && (
+        <button
+          type="button"
+          className={styles.acpWorkbenchMobileBackdrop}
+          aria-label={t('workbench.closeSidebar')}
+          onClick={onMobileSidebarBackdropClick}
+        />
+      )}
       <aside
         className={styles.acpWorkbenchSidebar}
         role="complementary"
@@ -80,6 +99,7 @@ export function Workbench({
         aria-valuenow={sidebarResize.width}
         aria-valuemin={minSidebarWidth}
         aria-valuemax={maxSidebarWidth}
+        className={styles.acpWorkbenchResizeHandle}
       />
       <main className={styles.acpWorkbenchMain} role="main">
         {main}
@@ -93,6 +113,7 @@ export function Workbench({
             aria-valuenow={panelResize.width}
             aria-valuemin={minPanelWidth}
             aria-valuemax={maxPanelWidth}
+            className={styles.acpWorkbenchResizeHandle}
           />
           <section
             className={styles.acpWorkbenchPanel}

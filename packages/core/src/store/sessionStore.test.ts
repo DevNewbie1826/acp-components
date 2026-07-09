@@ -282,6 +282,38 @@ describe('sessionStore — tool calls', () => {
       expect(part.toolCalls[0].expanded).toBe(true);
     }
   });
+
+  it('upsertToolCall stores sourceToolName/sourceToolKind and survives updates without them', () => {
+    // Upsert with the typed GJC source fields.
+    sessionStore.getState().upsertToolCall(SID, {
+      ...tc('t1'),
+      sourceToolName: 'task',
+      sourceToolKind: 'subagent',
+    });
+    let data = getState();
+    expect(data.pendingToolCalls.get('t1')!.sourceToolName).toBe('task');
+    expect(data.pendingToolCalls.get('t1')!.sourceToolKind).toBe('subagent');
+
+    // An update that does NOT touch the source fields preserves them (generic
+    // spread must not clobber typed core fields with undefined).
+    sessionStore.getState().updateToolCall(SID, 't1', { status: 'completed', rawOutput: 'done' });
+    data = getState();
+    const updated = data.pendingToolCalls.get('t1')!;
+    expect(updated.status).toBe('completed');
+    expect(updated.sourceToolName).toBe('task');
+    expect(updated.sourceToolKind).toBe('subagent');
+    // And on the embedded message part too.
+    const part = data.messages[0].parts[0];
+    if (part.type === 'tool_calls') {
+      expect(part.toolCalls[0].sourceToolName).toBe('task');
+    }
+  });
+
+  it('updateToolCall can overwrite sourceToolName when explicitly provided', () => {
+    sessionStore.getState().upsertToolCall(SID, { ...tc('t1'), sourceToolName: 'task' });
+    sessionStore.getState().updateToolCall(SID, 't1', { sourceToolName: 'bash' } as Partial<ToolCallState>);
+    expect(getState().pendingToolCalls.get('t1')!.sourceToolName).toBe('bash');
+  });
 });
 
 describe('sessionStore — permissions', () => {
@@ -370,5 +402,55 @@ describe('sessionStore — addMessage / updateMessage', () => {
     sessionStore.getState().addMessage(SID, m);
     sessionStore.getState().updateMessage(SID, 'm1', { stopReason: 'end_turn' });
     expect(getState().messages[0].stopReason).toBe('end_turn');
+  });
+});
+
+describe('sessionStore — GJC timestamp ingestion (_meta.gjcTimestampMs)', () => {
+  beforeEach(() => {
+    sessionStore.getState().ensureSession(SID);
+  });
+
+  it('appendContent uses the provided gjcTimestampMs for a newly created message', () => {
+    sessionStore.getState().appendContent(SID, 'msg-1', 'agent', textBlock('hi'), 12345);
+    expect(getState().messages[0].timestamp).toBe(12345);
+  });
+
+  it('appendContent falls back to Date.now() when no timestamp is provided', () => {
+    const before = Date.now();
+    sessionStore.getState().appendContent(SID, 'msg-1', 'agent', textBlock('hi'));
+    const ts = getState().messages[0].timestamp;
+    expect(ts).toBeGreaterThanOrEqual(before);
+    expect(ts).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('appendContent does NOT regress an existing message timestamp on a later chunk', () => {
+    sessionStore.getState().appendContent(SID, 'msg-1', 'agent', textBlock('a'), 100);
+    // A later chunk targets the SAME message with a different timestamp — the
+    // original timestamp must be preserved (timestamps never regress mid-stream).
+    sessionStore.getState().appendContent(SID, 'msg-1', 'agent', textBlock('b'), 999);
+    expect(getState().messages[0].timestamp).toBe(100);
+  });
+
+  it('appendThought uses the provided gjcTimestampMs for a newly created message', () => {
+    sessionStore.getState().appendThought(SID, 'th-1', 'agent', textBlock('x'), 777);
+    expect(getState().messages[0].timestamp).toBe(777);
+  });
+
+  it('upsertToolCall uses the provided gjcTimestampMs for the agent message it creates', () => {
+    sessionStore.getState().upsertToolCall(
+      SID,
+      { toolCallId: 't1', title: 'T', status: 'in_progress' } as ToolCallState,
+      4242,
+    );
+    expect(getState().messages[0].timestamp).toBe(4242);
+  });
+
+  it('setPlan uses the provided gjcTimestampMs for the plan message', () => {
+    sessionStore.getState().setPlan(
+      SID,
+      [{ content: 'step', priority: 'high', status: 'pending' }],
+      99,
+    );
+    expect(getState().messages[0].timestamp).toBe(99);
   });
 });

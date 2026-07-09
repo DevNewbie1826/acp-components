@@ -8,6 +8,7 @@ import {
   selectSession as coreSelectSession,
   closeSession as coreCloseSession,
   deleteSession as coreDeleteSession,
+  discardLocalSession as coreDiscardLocalSession,
   forkSession as coreForkSession,
   refreshSessions as coreRefreshSessions,
   loadMoreSessions as coreLoadMoreSessions,
@@ -70,15 +71,24 @@ export function useSessions() {
 
   const closeSession = useCallback(async (sessionId: SessionId) => {
     const client = getClientForSession(sessionId);
-    if (!client) return;
+    // Reject instead of silently no-op'ing: close is an explicit protocol
+    // operation the user invoked. The UI gates it by capability/availability,
+    // but a stale/unavailable session must never fake success.
+    if (!client) throw new Error('No client for session; agent is unavailable.');
     return coreCloseSession(client, sessionId);
   }, [getClientForSession]);
 
   const deleteSession = useCallback(async (sessionId: SessionId) => {
     const client = getClientForSession(sessionId);
-    if (!client) return;
+    if (!client) throw new Error('No client for session; agent is unavailable.');
     return coreDeleteSession(client, sessionId);
   }, [getClientForSession]);
+  // Local-only cleanup for stale shells (expired / unavailable / unverified).
+  // Deliberately does NOT require a client and does NOT call ACP delete: it
+  // removes the local shell only, labelled distinctly from Delete in the UI.
+  const discardLocalSession = useCallback((sessionId: SessionId) => {
+    coreDiscardLocalSession(sessionId);
+  }, []);
 
   const forkSession = useCallback(async (sourceSessionId: SessionId) => {
     const client = getClientForSession(sourceSessionId);
@@ -122,6 +132,7 @@ export function useSessions() {
     loadSession,
     closeSession,
     deleteSession,
+    discardLocalSession,
     forkSession,
     refreshSessions,
     loadMoreSessions,

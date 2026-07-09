@@ -23,15 +23,17 @@ interface SessionStoreState {
 
   addMessage: (sessionId: SessionId, msg: Message) => void;
   updateMessage: (sessionId: SessionId, id: string, update: Partial<Message>) => void;
-  appendContent: (sessionId: SessionId, messageId: string, role: Message['role'], block: ContentBlock) => void;
-  appendThought: (sessionId: SessionId, messageId: string, role: Message['role'], block: ContentBlock) => void;
+  appendContent: (sessionId: SessionId, messageId: string, role: Message['role'], block: ContentBlock, timestampMs?: number) => void;
+  appendThought: (sessionId: SessionId, messageId: string, role: Message['role'], block: ContentBlock, timestampMs?: number) => void;
   setIsStreaming: (sessionId: SessionId, v: boolean) => void;
   setStopReason: (sessionId: SessionId, r: StopReason) => void;
-  upsertToolCall: (sessionId: SessionId, tc: ToolCallState) => void;
+  upsertToolCall: (sessionId: SessionId, tc: ToolCallState, timestampMs?: number) => void;
   updateToolCall: (sessionId: SessionId, id: string, update: Partial<ToolCallState>) => void;
+  completeActiveToolCalls: (sessionId: SessionId) => void;
+  failActiveToolCalls: (sessionId: SessionId, rawOutput?: string) => void;
   addPermissionRequest: (sessionId: SessionId, req: PermissionRequest) => void;
   removePermissionRequest: (sessionId: SessionId, requestId?: string) => void;
-  setPlan: (sessionId: SessionId, entries: PlanEntry[]) => void;
+  setPlan: (sessionId: SessionId, entries: PlanEntry[], timestampMs?: number) => void;
   setUsage: (sessionId: SessionId, usage: UsageUpdate) => void;
   setConfigOptions: (sessionId: SessionId, configOptions: SessionConfigOption[]) => void;
   setAvailableCommands: (sessionId: SessionId, commands: AvailableCommand[]) => void;
@@ -156,7 +158,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       return { sessions: next };
     }),
 
-  appendContent: (sessionId, messageId, role, block) =>
+  appendContent: (sessionId, messageId, role, block, timestampMs) =>
     set((s) => {
       const data = s.sessions.get(sessionId);
       if (!data) return s;
@@ -180,7 +182,9 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
             id: messageId,
             role,
             parts: [{ type: 'content', content: [block] }],
-            timestamp: Date.now(),
+            // Canonical GJC timestamp (_meta.gjcTimestampMs) when present;
+            // Date.now() fallback for non-GJC agents. See gjcTimestampMsFromMeta.
+            timestamp: timestampMs ?? Date.now(),
           };
           messages = [...msgs, newMsg];
         }
@@ -191,7 +195,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       return { sessions: next };
     }),
 
-  appendThought: (sessionId, messageId, role, block) =>
+  appendThought: (sessionId, messageId, role, block, timestampMs) =>
     set((s) => {
       const data = s.sessions.get(sessionId);
       if (!data) return s;
@@ -215,7 +219,9 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
             id: messageId,
             role,
             parts: [{ type: 'thought', thought: [block] }],
-            timestamp: Date.now(),
+            // Canonical GJC timestamp (_meta.gjcTimestampMs) when present;
+            // Date.now() fallback for non-GJC agents. See gjcTimestampMsFromMeta.
+            timestamp: timestampMs ?? Date.now(),
           };
           messages = [...msgs, newMsg];
         }
@@ -247,7 +253,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       return { sessions: next };
     }),
 
-  upsertToolCall: (sessionId, tc) =>
+  upsertToolCall: (sessionId, tc, timestampMs) =>
     set((s) => {
       const data = s.sessions.get(sessionId);
       if (!data) return s;
@@ -293,7 +299,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
             id: generateId('msg'),
             role: 'agent',
             parts: [{ type: 'tool_calls' as const, toolCalls: [tc] }],
-            timestamp: Date.now(),
+            timestamp: timestampMs ?? Date.now(),
           },
         ];
       }
@@ -365,7 +371,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       return { sessions: next };
     }),
 
-  setPlan: (sessionId, entries) =>
+  setPlan: (sessionId, entries, timestampMs) =>
     set((s) => {
       const data = s.sessions.get(sessionId);
       if (!data) return s;
@@ -375,7 +381,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
           id: generateId('plan'),
           role: 'agent' as const,
           parts: [{ type: 'plan' as const, plan: entries }],
-          timestamp: Date.now(),
+          timestamp: timestampMs ?? Date.now(),
         },
       ];
       const next = new Map(s.sessions);
@@ -428,6 +434,80 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       return { sessions: next };
     }),
 
+  completeActiveToolCalls: (sessionId) =>
+    set((s) => {
+      const data = s.sessions.get(sessionId);
+      if (!data) return s;
+
+      let changed = false;
+      const completeIfActive = (tc: ToolCallState): ToolCallState => {
+        if (tc.status !== 'pending' && tc.status !== 'in_progress') return tc;
+        changed = true;
+        return { ...tc, status: 'completed' };
+      };
+
+      const pendingToolCalls = new Map<string, ToolCallState>();
+      for (const [id, tc] of data.pendingToolCalls) {
+        pendingToolCalls.set(id, completeIfActive(tc));
+      }
+
+      const messages = data.messages.map((m) => {
+        let messageChanged = false;
+        const parts = m.parts.map((p) => {
+          if (p.type !== 'tool_calls') return p;
+          const toolCalls = p.toolCalls.map((tc) => {
+            const updated = completeIfActive(tc);
+            if (updated !== tc) messageChanged = true;
+            return updated;
+          });
+          return messageChanged ? { ...p, toolCalls } : p;
+        });
+        return messageChanged ? { ...m, parts } : m;
+      });
+
+      if (!changed) return s;
+
+      const next = new Map(s.sessions);
+      next.set(sessionId, { ...data, pendingToolCalls, messages });
+      return { sessions: next };
+    }),
+  failActiveToolCalls: (sessionId, rawOutput = 'Tool status is unknown after session replay; the agent did not report this session as still running.') =>
+    set((s) => {
+      const data = s.sessions.get(sessionId);
+      if (!data) return s;
+
+      let changed = false;
+      const failIfActive = (tc: ToolCallState): ToolCallState => {
+        if (tc.status !== 'pending' && tc.status !== 'in_progress') return tc;
+        changed = true;
+        return { ...tc, status: 'failed', rawOutput };
+      };
+
+      const pendingToolCalls = new Map<string, ToolCallState>();
+      for (const [id, tc] of data.pendingToolCalls) {
+        pendingToolCalls.set(id, failIfActive(tc));
+      }
+
+      const messages = data.messages.map((m) => {
+        let messageChanged = false;
+        const parts = m.parts.map((p) => {
+          if (p.type !== 'tool_calls') return p;
+          const toolCalls = p.toolCalls.map((tc) => {
+            const updated = failIfActive(tc);
+            if (updated !== tc) messageChanged = true;
+            return updated;
+          });
+          return messageChanged ? { ...p, toolCalls } : p;
+        });
+        return messageChanged ? { ...m, parts } : m;
+      });
+
+      if (!changed) return s;
+
+      const next = new Map(s.sessions);
+      next.set(sessionId, { ...data, pendingToolCalls, messages });
+      return { sessions: next };
+    }),
   setToolCallExpanded: (sessionId, toolCallId, expanded) =>
     set((s) => {
       const data = s.sessions.get(sessionId);

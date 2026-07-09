@@ -15,6 +15,8 @@
 //   Surface: knob, knob-shadow, shadow-xs..lg (flat, single-layer)
 //   Radius: xs(4), sm(6), md(8), lg(12), xl(16)
 //   Font: sans, mono
+//   Space: 1..10 (4px scale)
+//   Dialog: width-sm/md/lg, z-dialog, blur-overlay
 //   Motion: duration-fast/normal/slow, ease-out/in-out/spring
 //
 // Design language: Vercel-style — pure neutral (zinc) palette, INVERTED accent
@@ -72,11 +74,14 @@
   --acp-color-success-bg: rgba(80, 227, 194, 0.08);
   --acp-color-warning: #f5a623;
   --acp-color-warning-muted: rgba(245, 166, 35, 0.12);
+  --acp-color-warning-bg: rgba(245, 166, 35, 0.08);
   --acp-color-error: #f94f4f;
   --acp-color-error-muted: rgba(249, 79, 79, 0.12);
   --acp-color-error-bg: rgba(249, 79, 79, 0.08);
+  --acp-color-error-hover: #ff6b6b;
   --acp-color-info: #5eead4;
   --acp-color-info-muted: rgba(94, 234, 212, 0.12);
+  --acp-color-info-bg: rgba(94, 234, 212, 0.08);
 
   // ── Message bubbles ───────────────────────────────────────────────────
   --acp-color-user-bubble: #1f1f1f;
@@ -100,6 +105,23 @@
   --acp-radius-md: 8px;
   --acp-radius-lg: 12px;
   --acp-radius-xl: 16px;
+  // ── Spacing (4px scale) ─────────────────────────────────────────────────
+  --acp-space-1: 4px;
+  --acp-space-2: 8px;
+  --acp-space-3: 12px;
+  --acp-space-4: 16px;
+  --acp-space-5: 20px;
+  --acp-space-6: 24px;
+  --acp-space-8: 32px;
+  --acp-space-10: 40px;
+
+  // ── Dialog / overlay primitives ────────────────────────────────────────
+  --acp-dialog-width-sm: 420px;
+  --acp-dialog-width-md: 480px;
+  --acp-dialog-width-lg: 640px;
+  --acp-z-dialog: 1200;
+  --acp-blur-overlay: 4px;
+
 
   // ── Typography ────────────────────────────────────────────────────────
   --acp-font-sans: 'Geist', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -160,11 +182,14 @@
   --acp-color-success-bg: rgba(10, 135, 84, 0.06);
   --acp-color-warning: #9a6700;
   --acp-color-warning-muted: rgba(154, 103, 0, 0.1);
+  --acp-color-warning-bg: rgba(154, 103, 0, 0.06);
   --acp-color-error: #e00;
   --acp-color-error-muted: rgba(224, 0, 0, 0.1);
   --acp-color-error-bg: rgba(224, 0, 0, 0.06);
+  --acp-color-error-hover: #c40000;
   --acp-color-info: #0d9488;
   --acp-color-info-muted: rgba(13, 148, 136, 0.1);
+  --acp-color-info-bg: rgba(13, 148, 136, 0.06);
 
   // ── Message bubbles (light gray bubble + dark text — not black-on-white) ──
   --acp-color-user-bubble: #f0f0f0;
@@ -188,6 +213,22 @@
   --acp-radius-md: 8px;
   --acp-radius-lg: 12px;
   --acp-radius-xl: 16px;
+  // ── Spacing (4px scale) ─────────────────────────────────────────────────
+  --acp-space-1: 4px;
+  --acp-space-2: 8px;
+  --acp-space-3: 12px;
+  --acp-space-4: 16px;
+  --acp-space-5: 20px;
+  --acp-space-6: 24px;
+  --acp-space-8: 32px;
+  --acp-space-10: 40px;
+
+  // ── Dialog / overlay primitives ────────────────────────────────────────
+  --acp-dialog-width-sm: 420px;
+  --acp-dialog-width-md: 480px;
+  --acp-dialog-width-lg: 640px;
+  --acp-z-dialog: 1200;
+  --acp-blur-overlay: 4px;
 
   // ── Typography ────────────────────────────────────────────────────────
   --acp-font-sans: 'Geist', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;

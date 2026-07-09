@@ -3,6 +3,7 @@ import { initReactI18next, I18nextProvider } from 'react-i18next';
 import React, { useMemo, useEffect } from 'react';
 import { enUS } from './locales/en-US';
 import { zhCN } from './locales/zh-CN';
+import { koKR } from './locales/ko-KR';
 import { usePlatform } from '../context/PlatformContext';
 import type { Resource } from 'i18next';
 
@@ -14,6 +15,7 @@ const STORAGE_KEY = 'acp-i18n-locale';
  */
 function normalizeLocale(tag: string | undefined, defaultLocale: string): string {
   if (!tag) return defaultLocale;
+  if (tag.startsWith('ko')) return 'ko-KR';
   if (tag.startsWith('zh')) return 'zh-CN';
   if (tag.startsWith('en')) return 'en-US';
   return tag;
@@ -39,6 +41,7 @@ function createI18nInstance(lng: string, customLocales?: Record<string, Record<s
   const resources: Resource = {
     'en-US': { translation: enUS },
     'zh-CN': { translation: zhCN },
+    'ko-KR': { translation: koKR },
   };
   if (customLocales) {
     for (const lang of Object.keys(customLocales)) {
