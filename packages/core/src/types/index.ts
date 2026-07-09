@@ -26,6 +26,7 @@ import type {
 } from '@agentclientprotocol/sdk';
 export { RequestError } from '@agentclientprotocol/sdk';
 import type { AcpTransport } from '../transport/types';
+import type { SessionKey } from '../identity';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
@@ -207,8 +208,22 @@ export interface AgentConnection {
 export interface WorkspaceState {
   cwd: string;
   label?: string;
-  sessions: Map<SessionId, SessionMeta>;
+  sessions: Map<SessionKey, SessionMeta>;
   sessionListCursors: Map<string, string>;
+}
+
+/**
+ * Owner-aware tombstone predicate for session-list mutation. A listed session
+ * whose `(agentId, rawSessionId)` the host considers deleted/tombstoned is
+ * skipped during list insertion — filtered out of core state WITHOUT core
+ * importing provider/host deletion state. Defaults to "nothing tombstoned".
+ */
+export type IsTombstoned = (agentId: string, rawSessionId: SessionId) => boolean;
+
+/** Options accepted by session-list mutation actions. */
+export interface SessionListOptions {
+  /** @see IsTombstoned */
+  isTombstoned?: IsTombstoned;
 }
 
 export interface PermissionRequest {
@@ -315,3 +330,5 @@ export interface UpdaterState {
 }
 
 export type { ContentBlock, SessionId, SessionInfo, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolCallContent, Implementation, AgentCapabilities, PermissionOption, ClientCapabilities, PlanEntry, AuthMethod, AvailableCommand, PromptResponse, UsageUpdate, SessionConfigOption, PromptCapabilities, SessionConfigSelectOptions, SessionConfigSelectGroup, AuthMethodEnvVar, ToolCallLocation, ToolKind };
+export type { SessionKey, SessionRef } from '../identity';
+export { sessionKey, refFromSessionKey, rawSessionId } from '../identity';

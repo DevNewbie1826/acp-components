@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { sendPrompt, setSessionConfigOption } from '@acp-components/core';
-import type { ContentBlock, PromptCapabilities, SessionId, SessionConfigOption, SessionConfigSelectOptions, SessionConfigSelectGroup } from '@acp-components/core';
+import type { ContentBlock, PromptCapabilities, SessionKey, SessionConfigOption } from '@acp-components/core';
 import { useAcpContext } from '../../context/AcpContext';
 import { usePlatform } from '../../context/PlatformContext';
 import { useAcpStore } from '../../hooks/useAcpStore';
@@ -8,8 +8,9 @@ import { useSessions } from '../../hooks/useSessions';
 import { useWorkspaces } from '../../hooks/useWorkspaces';
 import { useI18n } from '../../i18n';
 import { Select } from '../select';
-import type { SelectOption, SelectOptionGroup } from '../select';
+import { mapConfigSelectOptions } from '../session-config-panel/SessionConfigPanel';
 import { ChatComposer } from '../chat-view';
+import { getAgentName } from '../../utils/agentName';
 import styles from './new-session-view.module.scss';
 
 // ---------------------------------------------------------------------------
@@ -20,7 +21,7 @@ export interface NewSessionViewProps {
   /** Extra class on the root */
   className?: string;
   /** Called after a session is created and the first prompt is sent. */
-  onSubmitted?: (sessionId: SessionId) => void;
+  onSubmitted?: (sessionKey: SessionKey) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -38,21 +39,6 @@ const PICK_FOLDER_VALUE = '__acp_pick_folder__';
 
 /** Stable empty default so the cached-configOptions selector doesn't churn. */
 const EMPTY_CONFIG_OPTIONS: SessionConfigOption[] = [];
-
-function isGroupedOptions(options: SessionConfigSelectOptions): options is SessionConfigSelectGroup[] {
-  return options.length > 0 && 'options' in options[0];
-}
-
-/** Map ACP config select options → the shared <Select> options shape. */
-function mapConfigOptions(options: SessionConfigSelectOptions): (SelectOption | SelectOptionGroup)[] {
-  if (isGroupedOptions(options)) {
-    return options.map((group) => ({
-      label: group.name,
-      options: group.options.map((o) => ({ value: o.value, label: o.name })),
-    }));
-  }
-  return options.map((o) => ({ value: o.value, label: o.name }));
-}
 
 /**
  * Find the first select-type config option whose `category` matches. ACP lets
@@ -178,9 +164,9 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
   );
 
   // External send: create the session on submit, then send the first prompt
-  // through the core action (the freshly created id isn't bound to a
-  // usePrompt hook instance yet, so resolve the client the same way
-  // useSessions/usePrompt do internally).
+  // through the core action. createSession returns the composite SessionKey,
+  // which flows unchanged to setActiveSession / config-option / prompt — the
+  // raw transport id is decoded only inside the core action boundary.
   const handleSend = useCallback(
     async (blocks: ContentBlock[]) => {
       const activeCwd = cwd ?? defaultCwd ?? '';
@@ -188,8 +174,8 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
       if (!activeAgentId) throw new Error('No agent selected');
       setSubmitting(true);
       try {
-        const id = await createSession(activeAgentId, activeCwd);
-        setActiveSession(id);
+        const newSessionKey = await createSession(activeAgentId, activeCwd);
+        setActiveSession(newSessionKey);
         const client = getClient(activeAgentId);
         if (!client) throw new Error(`Agent ${activeAgentId} client not found`);
         // Apply the user's model/mode selection before the first prompt. Both
@@ -197,17 +183,17 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
         // are non-fatal — the turn still sends with the defaults.
         try {
           if (modelOption && modelValue && modelValue !== modelOption.currentValue) {
-            await setSessionConfigOption(client, id, modelOption.id, modelValue);
+            await setSessionConfigOption(client, newSessionKey, modelOption.id, modelValue);
           }
           if (modeOption && modeValue && modeValue !== modeOption.currentValue) {
-            await setSessionConfigOption(client, id, modeOption.id, modeValue);
+            await setSessionConfigOption(client, newSessionKey, modeOption.id, modeValue);
           }
         } catch (cfgErr) {
           console.warn('Failed to apply model/mode selection:', cfgErr);
         }
-        await sendPrompt(client, id, blocks);
+        await sendPrompt(client, newSessionKey, blocks);
         setComposerValue('');
-        onSubmitted?.(id);
+        onSubmitted?.(newSessionKey);
       } catch (err) {
         console.error('Failed to start new session:', err);
         throw err;
@@ -273,7 +259,7 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
               onChange={setAgentId}
               options={agentList.map((a) => ({
                 value: a.id,
-                label: a.agentInfo?.title || a.name,
+                label: getAgentName(a),
               }))}
             />
             {modelOption && (
@@ -283,7 +269,7 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
                 aria-label={t('newSession.selectModel')}
                 value={modelValue ?? modelOption.currentValue}
                 onChange={setModelValue}
-                options={mapConfigOptions(modelOption.options)}
+                options={mapConfigSelectOptions(modelOption.options)}
               />
             )}
             {modeOption && (
@@ -293,7 +279,7 @@ export function NewSessionView({ className, onSubmitted }: NewSessionViewProps) 
                 aria-label={t('newSession.selectMode')}
                 value={modeValue ?? modeOption.currentValue}
                 onChange={setModeValue}
-                options={mapConfigOptions(modeOption.options)}
+                options={mapConfigSelectOptions(modeOption.options)}
               />
             )}
           </div>

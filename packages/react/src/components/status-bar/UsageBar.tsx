@@ -1,11 +1,11 @@
 import React from 'react';
 import { useSessionUsage } from '../../hooks/useSession';
-import type { SessionId } from '@acp-components/core';
+import type { SessionKey } from '@acp-components/core';
 import { useI18n } from '../../i18n';
 import styles from './usage-bar.module.scss';
 
 export interface UsageBarProps {
-  sessionId: SessionId | null;
+  sessionKey: SessionKey | null;
 }
 
 function formatTokens(n: number): string {
@@ -19,11 +19,11 @@ const RING_RADIUS = 9;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const SVG_SIZE = 24;
 
-export function UsageBar({ sessionId }: UsageBarProps) {
-  const usage = useSessionUsage(sessionId);
+export function UsageBar({ sessionKey }: UsageBarProps) {
+  const usage = useSessionUsage(sessionKey);
   const { t } = useI18n();
 
-  if (!sessionId || !usage) return null;
+  if (!sessionKey || !usage) return null;
 
   const pct = usage.size > 0 ? Math.min((usage.used / usage.size) * 100, 100) : 0;
   const offset = RING_CIRCUMFERENCE * (1 - pct / 100);

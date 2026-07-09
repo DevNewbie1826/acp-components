@@ -157,12 +157,24 @@ export const zhCN = {
 
   // Settings
   'settings.title': '设置',
+  'settings.openSettings': '设置',
   'settings.theme': '主题',
   'settings.themeDark': '深色',
   'settings.themeLight': '浅色',
   'settings.language': '语言',
   'settings.agentSettings': '智能体设置',
   'settings.workspacePicker': '工作区选择',
+
+  // SettingsView
+  'settingsView.title': '设置',
+  'settingsView.back': '返回',
+  'settingsView.sectionAppearance': '外观',
+  'settingsView.theme': '主题',
+  'settingsView.themeDark': '深色',
+  'settingsView.themeLight': '浅色',
+  'settingsView.language': '语言',
+  'settingsView.langEnglish': 'English',
+  'settingsView.langChinese': '中文',
 
   // Sidebar
   'sidebar.noWorkspace': '请选择工作区',
@@ -195,6 +207,11 @@ export const zhCN = {
   'skillView.searchAriaLabel': '搜索技能',
   'skillView.empty': '暂无可用技能',
   'skillView.noMatch': '无匹配技能',
+  'skillView.loading': '正在加载技能…',
+  'skillView.loadError': '加载技能失败',
+  'skillView.userScope': '用户级',
+  'skillView.userScopeAriaLabel': '用户级技能',
+  'skillView.projectScopeAriaLabel': '{{cwd}} 的技能',
   'skillView.pin': '置顶技能',
   'skillView.unpin': '取消置顶',
   // Activity (derived session status) — 13 distinct states

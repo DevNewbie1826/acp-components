@@ -8,7 +8,7 @@ import {
 } from '@acp-components/core';
 import type {
   SessionActivity,
-  SessionId,
+  SessionKey,
   SessionStatus,
   ConnectionStatus,
   ToolCallState,
@@ -19,9 +19,13 @@ import { useSessionIsStreaming, useSessionPendingToolCalls } from './useSession'
 /**
  * Derived, protocol-honest current-session status.
  *
+ * Identity is the composite {@link SessionKey} (owner `agentId` + raw ACP
+ * `sessionId`); two agents that independently reuse the same raw transport id
+ * never collide here. The raw id stays transport-only — this hook never looks
+ * anything up by raw id.
+ *
  * Consumes the core activity layer (`deriveSessionActivity` / `SessionActivity`)
- * plus the typed `sourceToolName` on `ToolCallState` (GJC wire identity via
- * `_meta.gjcToolName`, surfaced by the GJC mapper). Subagent/task detection is
+ * plus the typed `sourceToolName` on `ToolCallState`. Subagent/task detection is
  * performed with `isSubagentToolName(tc.sourceToolName)` — never by parsing the
  * tool title.
  *
@@ -41,6 +45,15 @@ export interface SessionActivityResult {
   status: SessionStatus | undefined;
   /** Human-readable reason the session is unusable, if any. */
   disabledReason: string | undefined;
+  /**
+   * Honest, data-derived reason the session is currently busy, or `null` when
+   * it is idle/quiet. Derived from the SAME activity inputs as `activity`
+   * (pending permission tool + count, active subagent/tool title, streaming vs
+   * server-reported running, loading/recovering/reconnecting). Never synthesizes
+   * compaction or a fake running state — "running" only appears when the server
+   * actually reports it.
+   */
+  busyReason: string | null;
   /** True while the agent is streaming a response. */
   isStreaming: boolean;
   /** True when a backend-originated permission request is awaiting a decision. */
@@ -64,6 +77,7 @@ const NULL_RESULT: SessionActivityResult = {
   loaded: false,
   status: undefined,
   disabledReason: undefined,
+  busyReason: null,
   isStreaming: false,
   hasPendingPermission: false,
   pendingPermissionCount: 0,
@@ -73,36 +87,98 @@ const NULL_RESULT: SessionActivityResult = {
   lastDeliveryFailed: false,
 };
 
-export function useSessionActivity(sessionId: SessionId | null): SessionActivityResult {
+interface BusyReasonInput {
+  activity: SessionActivity;
+  isStreaming: boolean;
+  running: boolean | undefined;
+  hasPendingPermission: boolean;
+  pendingPermissionCount: number;
+  pendingPermissionToolTitle: string | null;
+  activeToolCall: ToolCallState | null;
+  activeToolCall: ToolCallState | null;
+}
+
+/**
+ * One honest reason the session is busy, derived purely from current activity
+ * inputs. Returns `null` for idle / disabled / disconnected states. Never
+ * invents a cause: "running" appears ONLY when the server-reported `running`
+ * flag is the reason `responding` persists without streaming.
+ */
+function busyReasonFor(input: BusyReasonInput): string | null {
+  const {
+    activity,
+    isStreaming,
+    running,
+    hasPendingPermission,
+    pendingPermissionCount,
+    pendingPermissionToolTitle,
+    activeToolCall,
+  };
+  } = input;
+  switch (activity) {
+    case 'waiting_permission': {
+      if (!hasPendingPermission) return null;
+      if (pendingPermissionCount > 1) {
+        return pendingPermissionToolTitle
+          ? `${pendingPermissionToolTitle} · ${pendingPermissionCount}`
+          : String(pendingPermissionCount);
+      }
+      return pendingPermissionToolTitle;
+    }
+    case 'running_subagent':
+    case 'running_tool': {
+      // The active (subagent-preferred) tool call drives these states; surface
+      // its concrete title. When the title is absent we leave the localized
+      // state label (rendered by the caller) to stand on its own.
+      return activeToolCall?.title ?? null;
+    }
+    case 'responding': {
+      // `responding` while nothing streams is HONESTLY attributable only to the
+      // server-reported running flag. Never synthesize compaction here.
+      if (isStreaming) return null;
+      return running === true ? 'Running' : null;
+    }
+    case 'loading':
+    case 'recovering':
+    case 'reconnecting':
+      // The localized state label already conveys these; no extra detail.
+      return null;
+    default:
+      return null;
+  }
+}
+
+export function useSessionActivity(sessionKey: SessionKey | null): SessionActivityResult {
   // --- Session lifecycle meta (acpStore: workspaces → sessions → SessionMeta) ---
+  // Looked up by composite SessionKey, never by raw transport id.
   const status = useAcpStore<SessionStatus | undefined>((s) => {
-    if (!sessionId) return undefined;
+    if (!sessionKey) return undefined;
     for (const ws of s.workspaces.values()) {
-      const meta = ws.sessions.get(sessionId);
+      const meta = ws.sessions.get(sessionKey);
       if (meta) return meta.status;
     }
     return undefined;
   });
   const loaded = useAcpStore<boolean>((s) => {
-    if (!sessionId) return false;
+    if (!sessionKey) return false;
     for (const ws of s.workspaces.values()) {
-      const meta = ws.sessions.get(sessionId);
+      const meta = ws.sessions.get(sessionKey);
       if (meta) return meta.loaded;
     }
     return false;
   });
   const disabledReason = useAcpStore<string | undefined>((s) => {
-    if (!sessionId) return undefined;
+    if (!sessionKey) return undefined;
     for (const ws of s.workspaces.values()) {
-      const meta = ws.sessions.get(sessionId);
+      const meta = ws.sessions.get(sessionKey);
       if (meta) return meta.disabledReason;
     }
     return undefined;
   });
   const running = useAcpStore<boolean | undefined>((s) => {
-    if (!sessionId) return undefined;
+    if (!sessionKey) return undefined;
     for (const ws of s.workspaces.values()) {
-      const meta = ws.sessions.get(sessionId);
+      const meta = ws.sessions.get(sessionKey);
       if (meta) return meta.running;
     }
     return undefined;
@@ -110,34 +186,34 @@ export function useSessionActivity(sessionId: SessionId | null): SessionActivity
 
   // --- Owning agent connection status (acpStore) ---
   const connectionStatus = useAcpStore<ConnectionStatus>((s) => {
-    if (!sessionId) return 'disconnected';
+    if (!sessionKey) return 'disconnected';
     for (const ws of s.workspaces.values()) {
-      const meta = ws.sessions.get(sessionId);
+      const meta = ws.sessions.get(sessionKey);
       if (meta) return s.agents.get(meta.agentId)?.status ?? 'disconnected';
     }
     return 'disconnected';
   });
 
-  // --- Live session runtime (sessionStore) ---
-  const isStreaming = useSessionIsStreaming(sessionId);
-  const pendingToolCalls = useSessionPendingToolCalls(sessionId);
+  // --- Live session runtime (sessionStore, keyed by SessionKey) ---
+  const isStreaming = useSessionIsStreaming(sessionKey);
+  const pendingToolCalls = useSessionPendingToolCalls(sessionKey);
   const hasPendingPermission = useStore(sessionStore, (s) => {
-    if (!sessionId) return false;
-    return (s.sessions.get(sessionId)?.pendingPermissions.length ?? 0) > 0;
+    if (!sessionKey) return false;
+    return (s.sessions.get(sessionKey)?.pendingPermissions.length ?? 0) > 0;
   });
   const pendingPermissionCount = useStore(sessionStore, (s) => {
-    if (!sessionId) return 0;
-    return s.sessions.get(sessionId)?.pendingPermissions.length ?? 0;
+    if (!sessionKey) return 0;
+    return s.sessions.get(sessionKey)?.pendingPermissions.length ?? 0;
   });
   const pendingPermissionToolTitle = useStore(sessionStore, (s) => {
-    if (!sessionId) return null;
-    const req = s.sessions.get(sessionId)?.pendingPermissions[0];
+    if (!sessionKey) return null;
+    const req = s.sessions.get(sessionKey)?.pendingPermissions[0];
     return req?.toolCall?.title ?? null;
   });
   // Last user-authored message delivery state (no allocation: returns boolean).
   const lastDeliveryFailed = useStore(sessionStore, (s) => {
-    if (!sessionId) return false;
-    const msgs = s.sessions.get(sessionId)?.messages;
+    if (!sessionKey) return false;
+    const msgs = s.sessions.get(sessionKey)?.messages;
     if (!msgs) return false;
     for (let i = msgs.length - 1; i >= 0; i -= 1) {
       const m = msgs[i];
@@ -175,7 +251,30 @@ export function useSessionActivity(sessionId: SessionId | null): SessionActivity
     [status, loaded, connectionStatus, isStreaming, hasPendingPermission, pendingToolCalls, running],
   );
 
-  if (!sessionId) return NULL_RESULT;
+  const busyReason = useMemo<string | null>(
+    () =>
+      busyReasonFor({
+        activity,
+        isStreaming,
+        running,
+        hasPendingPermission,
+        pendingPermissionCount,
+        pendingPermissionToolTitle,
+        activeToolCall,
+    }),
+      }),
+    [
+      activity,
+      isStreaming,
+      running,
+      hasPendingPermission,
+      pendingPermissionCount,
+      pendingPermissionToolTitle,
+      activeToolCall,
+    ],
+  );
+
+  if (!sessionKey) return NULL_RESULT;
 
   return {
     activity,
@@ -183,6 +282,7 @@ export function useSessionActivity(sessionId: SessionId | null): SessionActivity
     loaded,
     status,
     disabledReason,
+    busyReason,
     isStreaming,
     hasPendingPermission,
     pendingPermissionCount,

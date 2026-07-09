@@ -1,7 +1,8 @@
 import { createStore } from 'zustand/vanilla';
 import type { Message, ToolCallState, PermissionRequest } from '../types';
-import type { SessionId, ContentBlock, StopReason, PlanEntry, UsageUpdate, SessionConfigOption, AvailableCommand } from '@agentclientprotocol/sdk';
+import type { ContentBlock, StopReason, PlanEntry, UsageUpdate, SessionConfigOption, AvailableCommand } from '@agentclientprotocol/sdk';
 import { generateId } from '../utils/id';
+import type { SessionKey } from '../identity';
 
 interface SessionData {
   messages: Message[];
@@ -15,30 +16,32 @@ interface SessionData {
 }
 
 interface SessionStoreState {
-  sessions: Map<SessionId, SessionData>;
+  // Keyed by composite SessionKey, NOT raw transport sessionId, so two agents
+  // sharing a raw session id never clobber each other's message history.
+  sessions: Map<SessionKey, SessionData>;
 
-  ensureSession: (id: SessionId) => void;
-  removeSession: (id: SessionId) => void;
-  resetSession: (id: SessionId) => void;
+  ensureSession: (key: SessionKey) => void;
+  removeSession: (key: SessionKey) => void;
+  resetSession: (key: SessionKey) => void;
 
-  addMessage: (sessionId: SessionId, msg: Message) => void;
-  updateMessage: (sessionId: SessionId, id: string, update: Partial<Message>) => void;
-  appendContent: (sessionId: SessionId, messageId: string, role: Message['role'], block: ContentBlock, timestampMs?: number) => void;
-  appendThought: (sessionId: SessionId, messageId: string, role: Message['role'], block: ContentBlock, timestampMs?: number) => void;
-  setIsStreaming: (sessionId: SessionId, v: boolean) => void;
-  setStopReason: (sessionId: SessionId, r: StopReason) => void;
-  upsertToolCall: (sessionId: SessionId, tc: ToolCallState, timestampMs?: number) => void;
-  updateToolCall: (sessionId: SessionId, id: string, update: Partial<ToolCallState>) => void;
-  completeActiveToolCalls: (sessionId: SessionId) => void;
-  failActiveToolCalls: (sessionId: SessionId, rawOutput?: string) => void;
-  addPermissionRequest: (sessionId: SessionId, req: PermissionRequest) => void;
-  removePermissionRequest: (sessionId: SessionId, requestId?: string) => void;
-  setPlan: (sessionId: SessionId, entries: PlanEntry[], timestampMs?: number) => void;
-  setUsage: (sessionId: SessionId, usage: UsageUpdate) => void;
-  setConfigOptions: (sessionId: SessionId, configOptions: SessionConfigOption[]) => void;
-  setAvailableCommands: (sessionId: SessionId, commands: AvailableCommand[]) => void;
-  setPartExpanded: (sessionId: SessionId, messageId: string, partIndex: number, expanded: boolean) => void;
-  setToolCallExpanded: (sessionId: SessionId, toolCallId: string, expanded: boolean) => void;
+  addMessage: (key: SessionKey, msg: Message) => void;
+  updateMessage: (key: SessionKey, id: string, update: Partial<Message>) => void;
+  appendContent: (key: SessionKey, messageId: string, role: Message['role'], block: ContentBlock, timestampMs?: number) => void;
+  appendThought: (key: SessionKey, messageId: string, role: Message['role'], block: ContentBlock, timestampMs?: number) => void;
+  setIsStreaming: (key: SessionKey, v: boolean) => void;
+  setStopReason: (key: SessionKey, r: StopReason) => void;
+  upsertToolCall: (key: SessionKey, tc: ToolCallState, timestampMs?: number) => void;
+  updateToolCall: (key: SessionKey, id: string, update: Partial<ToolCallState>) => void;
+  completeActiveToolCalls: (key: SessionKey) => void;
+  failActiveToolCalls: (key: SessionKey, rawOutput?: string) => void;
+  addPermissionRequest: (key: SessionKey, req: PermissionRequest) => void;
+  removePermissionRequest: (key: SessionKey, requestId?: string) => void;
+  setPlan: (key: SessionKey, entries: PlanEntry[], timestampMs?: number) => void;
+  setUsage: (key: SessionKey, usage: UsageUpdate) => void;
+  setConfigOptions: (key: SessionKey, configOptions: SessionConfigOption[]) => void;
+  setAvailableCommands: (key: SessionKey, commands: AvailableCommand[]) => void;
+  setPartExpanded: (key: SessionKey, messageId: string, partIndex: number, expanded: boolean) => void;
+  setToolCallExpanded: (key: SessionKey, toolCallId: string, expanded: boolean) => void;
 }
 
 function createSessionData(): SessionData {
@@ -115,52 +118,52 @@ function appendThoughtBlockToMessage(m: Message, block: ContentBlock): Message {
 export const sessionStore = createStore<SessionStoreState>((set) => ({
   sessions: new Map(),
 
-  ensureSession: (id) =>
+  ensureSession: (key) =>
     set((s) => {
-      if (s.sessions.has(id)) return s;
+      if (s.sessions.has(key)) return s;
       const next = new Map(s.sessions);
-      next.set(id, createSessionData());
+      next.set(key, createSessionData());
       return { sessions: next };
     }),
 
-  removeSession: (id) =>
+  removeSession: (key) =>
     set((s) => {
       const next = new Map(s.sessions);
-      next.delete(id);
+      next.delete(key);
       return { sessions: next };
     }),
 
-  resetSession: (id) =>
+  resetSession: (key) =>
     set((s) => {
       const next = new Map(s.sessions);
-      next.set(id, createSessionData());
+      next.set(key, createSessionData());
       return { sessions: next };
     }),
 
-  addMessage: (sessionId, msg) =>
+  addMessage: (key, msg) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, messages: [...data.messages, msg] });
+      next.set(key, { ...data, messages: [...data.messages, msg] });
       return { sessions: next };
     }),
 
-  updateMessage: (sessionId, id, update) =>
+  updateMessage: (key, id, update) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, {
+      next.set(key, {
         ...data,
         messages: data.messages.map((m) => (m.id === id ? { ...m, ...update } : m)),
       });
       return { sessions: next };
     }),
 
-  appendContent: (sessionId, messageId, role, block, timestampMs) =>
+  appendContent: (key, messageId, role, block, timestampMs) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const msgs = data.messages;
       const lastIdx = msgs.length - 1;
@@ -191,13 +194,13 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       }
 
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, messages });
+      next.set(key, { ...data, messages });
       return { sessions: next };
     }),
 
-  appendThought: (sessionId, messageId, role, block, timestampMs) =>
+  appendThought: (key, messageId, role, block, timestampMs) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const msgs = data.messages;
       const lastIdx = msgs.length - 1;
@@ -228,34 +231,34 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       }
 
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, messages });
+      next.set(key, { ...data, messages });
       return { sessions: next };
     }),
 
-  setIsStreaming: (sessionId, v) =>
+  setIsStreaming: (key, v) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, isStreaming: v });
+      next.set(key, { ...data, isStreaming: v });
       return { sessions: next };
     }),
 
-  setStopReason: (sessionId, r) =>
+  setStopReason: (key, r) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data || data.messages.length === 0) return s;
       const next = new Map(s.sessions);
       const messages = [...data.messages];
       const lastIdx = messages.length - 1;
       messages[lastIdx] = { ...messages[lastIdx], stopReason: r };
-      next.set(sessionId, { ...data, messages });
+      next.set(key, { ...data, messages });
       return { sessions: next };
     }),
 
-  upsertToolCall: (sessionId, tc, timestampMs) =>
+  upsertToolCall: (key, tc, timestampMs) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
       const toolCalls = new Map(data.pendingToolCalls);
@@ -304,13 +307,13 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
         ];
       }
 
-      next.set(sessionId, { ...data, pendingToolCalls: toolCalls, messages });
+      next.set(key, { ...data, pendingToolCalls: toolCalls, messages });
       return { sessions: next };
     }),
 
-  updateToolCall: (sessionId, id, update) =>
+  updateToolCall: (key, id, update) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const existing = data.pendingToolCalls.get(id);
       if (!existing) return s;
@@ -343,37 +346,37 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       });
 
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, pendingToolCalls: toolCalls, messages });
+      next.set(key, { ...data, pendingToolCalls: toolCalls, messages });
       return { sessions: next };
     }),
 
-  addPermissionRequest: (sessionId, req) =>
+  addPermissionRequest: (key, req) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, {
+      next.set(key, {
         ...data,
         pendingPermissions: [...data.pendingPermissions, req],
       });
       return { sessions: next };
     }),
 
-  removePermissionRequest: (sessionId, requestId) =>
+  removePermissionRequest: (key, requestId) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, {
+      next.set(key, {
         ...data,
         pendingPermissions: data.pendingPermissions.filter((r) => r.id !== requestId),
       });
       return { sessions: next };
     }),
 
-  setPlan: (sessionId, entries, timestampMs) =>
+  setPlan: (key, entries, timestampMs) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const messages = [
         ...data.messages,
@@ -385,40 +388,40 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
         },
       ];
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, plan: entries, messages });
+      next.set(key, { ...data, plan: entries, messages });
       return { sessions: next };
     }),
 
-  setUsage: (sessionId, usage) =>
+  setUsage: (key, usage) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, usage });
+      next.set(key, { ...data, usage });
       return { sessions: next };
     }),
 
-  setConfigOptions: (sessionId, configOptions) =>
+  setConfigOptions: (key, configOptions) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, configOptions });
+      next.set(key, { ...data, configOptions });
       return { sessions: next };
     }),
 
-  setAvailableCommands: (sessionId, commands) =>
+  setAvailableCommands: (key, commands) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, availableCommands: commands });
+      next.set(key, { ...data, availableCommands: commands });
       return { sessions: next };
     }),
 
-  setPartExpanded: (sessionId, messageId, partIndex, expanded) =>
+  setPartExpanded: (key, messageId, partIndex, expanded) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
       const messages = data.messages.map((m) => {
         if (m.id !== messageId) return m;
@@ -430,13 +433,13 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
         return { ...m, parts };
       });
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, messages });
+      next.set(key, { ...data, messages });
       return { sessions: next };
     }),
 
-  completeActiveToolCalls: (sessionId) =>
+  completeActiveToolCalls: (key) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
 
       let changed = false;
@@ -468,12 +471,12 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       if (!changed) return s;
 
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, pendingToolCalls, messages });
+      next.set(key, { ...data, pendingToolCalls, messages });
       return { sessions: next };
     }),
-  failActiveToolCalls: (sessionId, rawOutput = 'Tool status is unknown after session replay; the agent did not report this session as still running.') =>
+  failActiveToolCalls: (key, rawOutput = 'Tool status is unknown after session replay; the agent did not report this session as still running.') =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
 
       let changed = false;
@@ -505,12 +508,12 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       if (!changed) return s;
 
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, pendingToolCalls, messages });
+      next.set(key, { ...data, pendingToolCalls, messages });
       return { sessions: next };
     }),
-  setToolCallExpanded: (sessionId, toolCallId, expanded) =>
+  setToolCallExpanded: (key, toolCallId, expanded) =>
     set((s) => {
-      const data = s.sessions.get(sessionId);
+      const data = s.sessions.get(key);
       if (!data) return s;
 
       // Update in pendingToolCalls
@@ -539,7 +542,7 @@ export const sessionStore = createStore<SessionStoreState>((set) => ({
       });
 
       const next = new Map(s.sessions);
-      next.set(sessionId, { ...data, pendingToolCalls, messages });
+      next.set(key, { ...data, pendingToolCalls, messages });
       return { sessions: next };
     }),
 }));

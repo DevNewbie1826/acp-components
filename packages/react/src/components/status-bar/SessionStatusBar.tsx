@@ -1,12 +1,12 @@
 import React from 'react';
 import { useI18n } from '../../i18n';
 import { useSessionActivity } from '../../hooks/useSessionActivity';
-import type { AgentNotice, SessionId, SessionActivity } from '@acp-components/core';
+import type { AgentNotice, SessionKey, SessionActivity } from '@acp-components/core';
 import { useAgentNotices } from '../../hooks/useAgentNotices';
 import styles from './session-status-bar.module.scss';
 
 export interface SessionStatusBarProps {
-  sessionId: SessionId | null;
+  sessionKey: SessionKey | null;
 }
 
 /**
@@ -58,31 +58,21 @@ function noticeLabel(notice: AgentNotice, t: ReturnType<typeof useI18n>['t']): s
  * hard unavailability / idle-reconnect *reason*. Both derive from the same
  * underlying state, so they never contradict.
  */
-export function SessionStatusBar({ sessionId }: SessionStatusBarProps) {
+export function SessionStatusBar({ sessionKey }: SessionStatusBarProps) {
   const { t } = useI18n();
   const {
     activity,
-    activeToolCall,
-    pendingPermissionCount,
-    pendingPermissionToolTitle,
+    busyReason,
     disabledReason,
-  } = useSessionActivity(sessionId);
-  const notices = useAgentNotices(sessionId, 2);
+  } = useSessionActivity(sessionKey);
+  const notices = useAgentNotices(sessionKey, 2);
 
-  if (!sessionId) return null;
+  if (!sessionKey) return null;
 
   const indicator = INDICATOR[activity];
   const label = t(`activity.state.${activity}`);
   // The tooltip prefers the specific disabled reason, else the generic title.
   const title = disabledReason ?? t(`activity.title.${activity}`);
-
-  let detail: string | null = null;
-  if (activity === 'running_subagent' || activity === 'running_tool') {
-    // Active tool progress — show the tool title (subagent badge prefixes it).
-    if (activeToolCall?.title) detail = activeToolCall.title;
-  } else if (activity === 'waiting_permission') {
-    detail = t('statusBar.permissionCount', { count: pendingPermissionCount });
-  }
 
   return (
     <div
@@ -103,9 +93,9 @@ export function SessionStatusBar({ sessionId }: SessionStatusBarProps) {
           {t('statusBar.subagentBadge')}
         </span>
       )}
-      {detail && (
-        <span className={styles.acpSessionStatusBarDetail} title={pendingPermissionToolTitle ?? undefined}>
-          {detail}
+      {busyReason && (
+        <span className={styles.acpSessionStatusBarDetail} title={busyReason}>
+          {busyReason}
         </span>
       )}
       {notices.length > 0 && (

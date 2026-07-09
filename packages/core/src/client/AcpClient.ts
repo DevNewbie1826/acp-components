@@ -1,7 +1,8 @@
 import {
-  ClientSideConnection,
-  type Agent,
-  type Client,
+  client,
+  methods,
+  type ClientConnection,
+  type ClientContext,
   type SessionNotification,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
@@ -30,16 +31,91 @@ import {
   type ResumeSessionRequest,
   type ResumeSessionResponse,
   type AuthMethod,
+  type AgentCapabilities,
 } from '@agentclientprotocol/sdk';
-import type { AgentCapabilities } from '@agentclientprotocol/sdk';
 import { StdioTransport, HttpTransport, WebSocketTransport } from '../transport';
 import type { AcpTransport } from '../transport';
 import type { ConnectionStatus, Implementation, TransportConfig } from '../types';
+import type { Skill } from '../store/skillStore';
 
 export type SessionUpdateHandler = (update: SessionNotification) => void;
 export type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
-export type ExtMethodHandler = (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-export type ExtNotificationHandler = (method: string, params: Record<string, unknown>) => void;
+
+/**
+ * A skill entry already normalized to the core `Skill` shape, paired with the
+ * source workspace root it was reported for (when the agent returns a
+ * per-cwd grouped response).
+ */
+interface NormalizedSkillEntry {
+  cwd?: string;
+  skill: Skill;
+}
+
+/**
+ * Pull skills out of an arbitrary `_acp/skills/list` response, preserving the
+ * source `cwd` when the agent returns a per-workspace grouped result.
+ *
+ * Supported response shapes (most-specific first):
+ *  1. Per-cwd grouped array: `[{ cwd: "/a", skills: [...] }, ...]` — emitted
+ *     when `listSkills(cwds)` is called with one or more workspaces. Each
+ *     skill is tagged with its entry's `cwd`.
+ *  2. Bare flat array: `[skill, skill, ...]` (no `cwd` context).
+ *  3. Enveloped: `{ skills: [...] }` or `{ data: [...] }`.
+ *
+ * Elements that are not skill records are dropped. Unknown fields are
+ * tolerated by `normalizeSkill`.
+ */
+function extractSkillEntries(res: unknown): NormalizedSkillEntry[] {
+  const arr = Array.isArray(res)
+    ? res
+    : Array.isArray((res as Record<string, unknown> | null | undefined)?.skills)
+      ? (res as Record<string, unknown>).skills as unknown[]
+      : Array.isArray((res as Record<string, unknown> | null | undefined)?.data)
+        ? (res as Record<string, unknown>).data as unknown[]
+        : [];
+
+  const entries: NormalizedSkillEntry[] = [];
+  for (const item of arr) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    // Per-cwd grouped entry: `{ cwd, skills: [...] }`. Detect by a `skills`
+    // array (and a stringish `cwd`); the inner array is the real skill list.
+    const inner = Array.isArray(rec.skills) ? rec.skills as unknown[] : null;
+    if (inner) {
+      const cwd = typeof rec.cwd === 'string' ? rec.cwd : undefined;
+      for (const s of inner) {
+        if (!s || typeof s !== 'object') continue;
+        entries.push({ cwd, skill: normalizeSkill(s as Record<string, unknown>) });
+      }
+    } else {
+      entries.push({ cwd: undefined, skill: normalizeSkill(rec) });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Map an agent-provided skill record onto the core `Skill` shape. Accepts a few
+ * common field aliases (`name`/`title`, `description`/`desc`) and tolerates
+ * missing fields — only `id`/`name` are required on the output.
+ */
+function normalizeSkill(raw: Record<string, unknown>): Skill {
+  const id = String(raw.id ?? raw.skillId ?? raw.name ?? '');
+  const name = String(raw.name ?? raw.title ?? id);
+  const description =
+    raw.description != null ? String(raw.description)
+      : raw.desc != null ? String(raw.desc)
+        : undefined;
+  const group = raw.group != null ? String(raw.group) : raw.source != null ? String(raw.source) : undefined;
+  const iconName = raw.iconName != null ? String(raw.iconName) : raw.icon != null ? String(raw.icon) : undefined;
+  const disabled = typeof raw.disabled === 'boolean' ? raw.disabled : undefined;
+  const skill: Skill = { id, name };
+  if (description !== undefined) skill.description = description;
+  if (group !== undefined) skill.group = group;
+  if (iconName !== undefined) skill.iconName = iconName;
+  if (disabled !== undefined) skill.disabled = disabled;
+  return skill;
+}
 
 function createTransport(config: TransportConfig): AcpTransport {
   switch (config.type) {
@@ -57,7 +133,8 @@ function createTransport(config: TransportConfig): AcpTransport {
 }
 
 export class AcpClient {
-  private connection: ClientSideConnection | null = null;
+  private connection: ClientConnection | null = null;
+  private context: ClientContext | null = null;
   private transport: AcpTransport | null = null;
   private _transportConfig: TransportConfig | null = null;
   private _status: ConnectionStatus = 'disconnected';
@@ -69,8 +146,6 @@ export class AcpClient {
 
   private sessionUpdateHandlers = new Set<SessionUpdateHandler>();
   private permissionHandler: PermissionHandler | null = null;
-  private extMethodHandler: ExtMethodHandler | null = null;
-  private extNotificationHandler: ExtNotificationHandler | null = null;
   private statusHandlers = new Set<(status: ConnectionStatus) => void>();
   private closeHandlers = new Set<() => void>();
 
@@ -204,14 +279,6 @@ export class AcpClient {
     this.permissionHandler = handler;
   }
 
-  setExtMethodHandler(handler: ExtMethodHandler): void {
-    this.extMethodHandler = handler;
-  }
-
-  setExtNotificationHandler(handler: ExtNotificationHandler): void {
-    this.extNotificationHandler = handler;
-  }
-
   /**
    * Configure lazy (on-demand) connect + initialize. Storing a lazy config
    * does NOT open any transport; the first operation needing a connection
@@ -291,38 +358,19 @@ export class AcpClient {
       throw err;
     }
 
-    const client: Client = {
-      sessionUpdate: (params: SessionNotification) => {
-        for (const h of this.sessionUpdateHandlers) h(params);
-        return Promise.resolve();
-      },
-      requestPermission: (params: RequestPermissionRequest) => {
-        if (this.permissionHandler) {
-          return this.permissionHandler(params);
-        }
-        return Promise.resolve({
-          outcome: { outcome: 'selected', optionId: params.options[0]?.optionId ?? '' },
-        });
-      },
-      extMethod: (method: string, params: Record<string, unknown>) => {
-        if (this.extMethodHandler) {
-          return this.extMethodHandler(method, params);
-        }
-        return Promise.reject(new Error(`extension method ${method} not supported`));
-      },
-      extNotification: (method: string, params: Record<string, unknown>) => {
-        if (this.extNotificationHandler) {
-          this.extNotificationHandler(method, params);
-        }
-        return Promise.resolve();
-      },
-    };
+    // Build the client app and register the built-in agent→client handlers
+    // BEFORE connecting (the app-builder API requires handlers up front). The
+    // permission handler delegates to a run-time-replaceable field, so callers
+    // can still setPermissionHandler after connect().
+    const app = client({ name: 'acp-components-client' })
+      .onNotification(methods.client.session.update, (ctx) => {
+        for (const h of this.sessionUpdateHandlers) h(ctx.params);
+      })
+      .onRequest(methods.client.session.requestPermission, (ctx) => this.handlePermission(ctx.params));
 
-    const activeConnection = new ClientSideConnection(
-      (_agent: Agent) => client,
-      stream,
-    );
+    const activeConnection = app.connect(stream);
     this.connection = activeConnection;
+    this.context = this.connection.agent;
 
     const handleConnectionClosed = () => {
       if (this.connection !== activeConnection) return;
@@ -334,8 +382,22 @@ export class AcpClient {
     activeConnection.closed.then(handleConnectionClosed).catch(handleConnectionClosed);
   }
 
+  /**
+   * Resolve a `session/request_permission` request. Delegates to the
+   * permission handler if set; otherwise auto-selects the first option
+   * (preserving the legacy behaviour).
+   */
+  private async handlePermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    if (this.permissionHandler) {
+      return this.permissionHandler(params);
+    }
+    return {
+      outcome: { outcome: 'selected', optionId: params.options[0]?.optionId ?? '' },
+    };
+  }
+
   async initialize(clientInfo?: Implementation, clientCapabilities?: ClientCapabilities): Promise<InitializeResponse> {
-    if (!this.connection) throw new Error('Not connected');
+    if (!this.context) throw new Error('Not connected');
 
     this._clientInfo = clientInfo;
     this._clientCapabilities = clientCapabilities;
@@ -346,7 +408,7 @@ export class AcpClient {
       clientCapabilities: clientCapabilities ?? undefined,
     };
 
-    const res = await this.connection.initialize(req);
+    const res = await this.context.request(methods.agent.initialize, req);
     this._agentInfo = res.agentInfo ?? null;
     this._capabilities = res.agentCapabilities ?? null;
     this._authMethods = res.authMethods ?? [];
@@ -356,7 +418,7 @@ export class AcpClient {
 
   async newSession(cwd: string, mcpServers: NewSessionRequest['mcpServers'] = []): Promise<NewSessionResponse> {
     await this.ensureConnected();
-    return this.connection!.newSession({ cwd, mcpServers });
+    return this.context!.request(methods.agent.session.new, { cwd, mcpServers });
   }
 
   async forkSession(sessionId: string, cwd: string, mcpServers: ForkSessionRequest['mcpServers'] = []): Promise<ForkSessionResponse> {
@@ -364,18 +426,18 @@ export class AcpClient {
     if (!this.canForkSession()) {
       throw new Error('session/fork is not supported by this agent');
     }
-    return this.connection!.unstable_forkSession({ sessionId, cwd, mcpServers });
+    return this.context!.request(methods.agent.session.fork, { sessionId, cwd, mcpServers });
   }
 
   async prompt(sessionId: string, prompt: PromptRequest['prompt']): Promise<PromptResponse> {
     await this.ensureConnected();
-    return this.connection!.prompt({ sessionId, prompt });
+    return this.context!.request(methods.agent.session.prompt, { sessionId, prompt });
   }
 
   async cancel(sessionId: string): Promise<void> {
     await this.ensureConnected();
     const params: CancelNotification = { sessionId };
-    await this.connection!.cancel(params);
+    await this.context!.notify(methods.agent.session.cancel, params);
   }
 
   async listSessions(cursor?: string, cwd?: string): Promise<ListSessionsResponse> {
@@ -386,7 +448,7 @@ export class AcpClient {
     const params: ListSessionsRequest = {};
     if (cursor) params.cursor = cursor;
     if (cwd) params.cwd = cwd;
-    return this.connection!.listSessions(params);
+    return this.context!.request(methods.agent.session.list, params);
   }
 
   async loadSession(sessionId: string, cwd: string, mcpServers: LoadSessionRequest['mcpServers'] = []): Promise<LoadSessionResponse> {
@@ -394,7 +456,7 @@ export class AcpClient {
     if (!this.canLoadSession()) {
       throw new Error('session/load is not supported by this agent');
     }
-    return this.connection!.loadSession({ sessionId, cwd, mcpServers });
+    return this.context!.request(methods.agent.session.load, { sessionId, cwd, mcpServers });
   }
 
   /**
@@ -409,7 +471,7 @@ export class AcpClient {
     if (!this.canResumeSession()) {
       throw new Error('session/resume is not supported by this agent');
     }
-    return this.connection!.resumeSession({ sessionId, cwd, mcpServers });
+    return this.context!.request(methods.agent.session.resume, { sessionId, cwd, mcpServers });
   }
 
   async setSessionConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<SetSessionConfigOptionResponse> {
@@ -421,7 +483,7 @@ export class AcpClient {
     } else {
       (params as Record<string, unknown>).value = value;
     }
-    return this.connection!.setSessionConfigOption(params);
+    return this.context!.request(methods.agent.session.setConfigOption, params);
   }
 
   async closeSession(sessionId: string): Promise<CloseSessionResponse> {
@@ -430,7 +492,7 @@ export class AcpClient {
       throw new Error('session/close is not supported by this agent');
     }
     const params: CloseSessionRequest = { sessionId };
-    return this.connection!.closeSession(params);
+    return this.context!.request(methods.agent.session.close, params);
   }
 
   async deleteSession(sessionId: string): Promise<DeleteSessionResponse> {
@@ -439,7 +501,7 @@ export class AcpClient {
       throw new Error('session/delete is not supported by this agent');
     }
     const params: DeleteSessionRequest = { sessionId };
-    return this.connection!.deleteSession(params);
+    return this.context!.request(methods.agent.session.delete, params);
   }
 
   async authenticate(methodId: string): Promise<AuthenticateResponse> {
@@ -452,22 +514,50 @@ export class AcpClient {
       );
     }
     const params: AuthenticateRequest = { methodId };
-    return this.connection!.authenticate(params);
+    return this.context!.request(methods.agent.authenticate, params);
   }
 
   async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
     await this.ensureConnected();
-    return this.connection!.extMethod(method, params);
+    return this.context!.request<Record<string, unknown>, Record<string, unknown>>(method, params);
+  }
+
+  /**
+   * Fetch the agent's skill catalog via the `_acp/skills/list` extension method.
+   *
+   * @param cwds Optional list of every workspace path the user currently has
+   *   open. Forwarded to the agent so it can scope/filter the skills it reports
+   *   (e.g. only return skills that apply to the open project roots). When
+   *   provided, the agent is expected to return a per-cwd grouped array —
+   *   `[{ cwd: "/a", skills: [...] }, ...]` — and each returned skill is
+   *   stamped with the `cwd` of the entry it came from. Omit when the caller
+   *   has no workspace context; the agent then returns a flat global catalog
+   *   (no `cwd` on the skills). Unknown/optional fields are stripped before
+   *   sending.
+   */
+  async listSkills(cwds?: string[]): Promise<Skill[]> {
+    await this.ensureConnected();
+    const params: Record<string, unknown> = {};
+    if (cwds && cwds.length > 0) params.cwds = cwds;
+    const res = await this.extMethod('_acp/skills/list', params);
+    const entries = extractSkillEntries(res);
+    return entries.map(({ cwd, skill }) => {
+      if (cwd !== undefined) skill.cwd = cwd;
+      return skill;
+    });
   }
 
   async extNotification(method: string, params: Record<string, unknown>): Promise<void> {
     await this.ensureConnected();
-    return this.connection!.extNotification(method, params);
+    await this.context!.notify<Record<string, unknown>>(method, params);
   }
 
   disconnect(): void {
     this.transport?.disconnect();
+    this.connection?.close();
+    // connection.closed handler fires async → setStatus + closeHandlers + clear
     this.connection = null;
+    this.context = null;
     this.transport = null;
     // Explicit disconnects and browser-side WebSocket closes can clear the
     // active connection before the transport close callback runs. Mark the

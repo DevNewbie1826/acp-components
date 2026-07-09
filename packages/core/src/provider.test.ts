@@ -27,8 +27,6 @@ export interface CapturedClient {
   newSession: ReturnType<typeof vi.fn>;
   prompt: ReturnType<typeof vi.fn>;
   setPermissionHandler: ReturnType<typeof vi.fn>;
-  setExtMethodHandler: ReturnType<typeof vi.fn>;
-  setExtNotificationHandler: ReturnType<typeof vi.fn>;
   setLazyConnect: ReturnType<typeof vi.fn>;
   ensureConnected: ReturnType<typeof vi.fn>;
   /** Read the client's current ConnectionStatus. */
@@ -85,8 +83,6 @@ vi.mock('./client/AcpClient', () => {
       this._lazyInitPromise = null;
     });
     setPermissionHandler = vi.fn();
-    setExtMethodHandler = vi.fn();
-    setExtNotificationHandler = vi.fn();
 
     setLazyConnect = vi.fn((
       transport: unknown,
@@ -154,8 +150,6 @@ vi.mock('./client/AcpClient', () => {
         newSession: this.newSession,
         prompt: this.prompt,
         setPermissionHandler: this.setPermissionHandler,
-        setExtMethodHandler: this.setExtMethodHandler,
-        setExtNotificationHandler: this.setExtNotificationHandler,
         setLazyConnect: this.setLazyConnect,
         ensureConnected: this.ensureConnected,
         getStatus: () => this._status,
@@ -935,40 +929,6 @@ describe('createAcpProvider — sourceToolName round-trip', () => {
 
     const tc = pendingToolCall('tc-plain')!;
     expect(tc.sourceToolName).toBeUndefined();
-    provider.destroy();
-  });
-
-  it('forwards ext notifications to the host handler (composed dispatch never swallows)', async () => {
-    const hostNotifications: Array<{ method: string; params: Record<string, unknown> }> = [];
-    const provider = createAcpProvider({
-      agents: [{ id: 'a1', name: 'A1', transport: { type: 'http', url: 'http://x' } }],
-      onExtNotification: (method, params) => {
-        hostNotifications.push({ method, params });
-      },
-    });
-    await vi.runAllTimersAsync();
-    await Promise.resolve();
-    const client = captured[0];
-    const handler = (client.setExtNotificationHandler as ReturnType<typeof vi.fn>).mock
-      .calls[0][0] as (method: string, params: Record<string, unknown>) => void;
-
-    handler('gjc/notice', { sessionId: SID, hello: 'world' });
-    handler('something/else', { a: 1 });
-
-    // Host receives BOTH the gjc/* notification and the unrelated one.
-    expect(hostNotifications).toEqual([
-      { method: 'gjc/notice', params: { sessionId: SID, hello: 'world' } },
-      { method: 'something/else', params: { a: 1 } },
-    ]);
-
-    expect(agentNoticeStore.getState().noticesBySession.get(SID)).toMatchObject([
-      {
-        method: 'gjc/notice',
-        kind: 'notice',
-        sessionId: SID,
-        params: { sessionId: SID, hello: 'world' },
-      },
-    ]);
     provider.destroy();
   });
 });

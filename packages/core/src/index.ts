@@ -1,8 +1,10 @@
 export { AcpClient } from './client/AcpClient';
-export type { SessionUpdateHandler, PermissionHandler, ExtMethodHandler, ExtNotificationHandler } from './client/AcpClient';
+export type { SessionUpdateHandler, PermissionHandler } from './client/AcpClient';
 export { StdioTransport, HttpTransport, WebSocketTransport } from './transport';
 export type { AcpTransport, Stream, AnyMessage } from './transport';
-export { acpStore, findWorkspaceBySession } from './store/acpStore';
+export { acpStore, findWorkspaceBySessionKey } from './store/acpStore';
+export { sessionKey, refFromSessionKey, rawSessionId } from './identity';
+export type { SessionKey, SessionRef } from './identity';
 export { sessionStore } from './store/sessionStore';
 export { agentNoticeStore } from './store/agentNoticeStore';
 export type { AgentNotice, AgentNoticeKind } from './store/agentNoticeStore';
@@ -28,7 +30,7 @@ export { respondToPermission, denyPermission } from './actions/permission';
 export { callExtMethod, sendExtNotification } from './actions/extensions';
 export { loadFileTree, expandDirectory, collapseDirectory, refreshFileTree, refreshNode } from './actions/fileTree';
 export { openFile, closeFile, setActiveFile, clearRevealLine, detectLanguage } from './actions/fileViewer';
-export { setSkills, addSkill, updateSkill, removeSkill, toggleSkillPin, clearSkills } from './actions/skills';
+export { clearSkills, setAgentSkills, removeAgentSkills } from './actions/skills';
 export type {
   ConnectionStatus,
   Session,
@@ -41,6 +43,8 @@ export type {
   SessionMeta,
   SessionStatus,
   SessionActivity,
+  IsTombstoned,
+  SessionListOptions,
   AgentConfig,
   AgentConnection,
   WorkspaceState,

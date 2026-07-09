@@ -1,6 +1,6 @@
 import React from 'react';
 import { FileTextOutlined, LinkOutlined } from '@ant-design/icons';
-import type { Message, MessagePart, SessionId } from '@acp-components/core';
+import type { Message, MessagePart, SessionKey } from '@acp-components/core';
 import type { ContentBlock } from '@acp-components/core';
 import { sessionStore } from '@acp-components/core';
 import { useI18n } from '../../i18n';
@@ -20,7 +20,7 @@ const agentTimestampStyle: React.CSSProperties = {
 };
 
 export interface MessageBubbleProps {
-  sessionId: SessionId | null;
+  sessionKey: SessionKey | null;
   messages: Message[];
   isStreaming?: boolean;
   onNavigateFile?: (path: string, line?: number | null) => void;
@@ -72,14 +72,14 @@ function renderContent(content: ContentBlock) {
 function renderPart(
   part: MessagePart,
   partIndex: number,
-  sessionId: SessionId | null,
+  sessionKey: SessionKey | null,
   messageId: string,
   isStreaming?: boolean,
   onNavigateFile?: (path: string, line?: number | null) => void,
 ) {
   function setThoughtExpanded(value: boolean) {
-    if (!sessionId) return;
-    sessionStore.getState().setPartExpanded(sessionId, messageId, partIndex, value);
+    if (!sessionKey) return;
+    sessionStore.getState().setPartExpanded(sessionKey, messageId, partIndex, value);
   }
 
   switch (part.type) {
@@ -99,13 +99,13 @@ function renderPart(
       return part.toolCalls.map((tc) => {
         const tcExpanded = tc.expanded ?? false;
         function setTcExpanded(value: boolean) {
-          if (!sessionId) return;
-          sessionStore.getState().setToolCallExpanded(sessionId, tc.toolCallId, value);
+          if (!sessionKey) return;
+          sessionStore.getState().setToolCallExpanded(sessionKey, tc.toolCallId, value);
         }
         return (
           <ToolCallCard
             key={tc.toolCallId}
-            sessionId={sessionId}
+            sessionKey={sessionKey}
             toolCall={tc}
             onNavigate={onNavigateFile}
             expanded={tcExpanded}
@@ -133,14 +133,14 @@ function areMessagesEqual(a: Message[], b: Message[]): boolean {
 
 interface AgentMessageProps {
   message: Message;
-  sessionId: SessionId | null;
+  sessionKey: SessionKey | null;
   isStreaming: boolean;
   onNavigateFile?: (path: string, line?: number | null) => void;
 }
 
 const AgentMessage = React.memo(function AgentMessage({
   message,
-  sessionId,
+  sessionKey,
   isStreaming,
   onNavigateFile,
 }: AgentMessageProps) {
@@ -153,7 +153,7 @@ const AgentMessage = React.memo(function AgentMessage({
     <>
       {message.parts.map((part, j) => {
         const isStreamingThought = j === lastPartIndex && thoughtStillStreaming;
-        return renderPart(part, j, sessionId, message.id, isStreamingThought, onNavigateFile);
+        return renderPart(part, j, sessionKey, message.id, isStreamingThought, onNavigateFile);
       })}
       {message.stopReason && (
         <div className={styles.acpMessageBubbleStopReason}>
@@ -164,7 +164,7 @@ const AgentMessage = React.memo(function AgentMessage({
   );
 });
 
-export const MessageBubble = React.memo(function MessageBubble({ sessionId, messages, isStreaming = false, onNavigateFile }: MessageBubbleProps) {
+export const MessageBubble = React.memo(function MessageBubble({ sessionKey, messages, isStreaming = false, onNavigateFile }: MessageBubbleProps) {
   const { t, i18n } = useI18n();
   const lastIdx = messages.length - 1;
   const lastMessage = messages[lastIdx];
@@ -177,7 +177,7 @@ export const MessageBubble = React.memo(function MessageBubble({ sessionId, mess
           <AgentMessage
             key={msg.id}
             message={msg}
-            sessionId={sessionId}
+            sessionKey={sessionKey}
             isStreaming={isStreaming && i === lastIdx}
             onNavigateFile={onNavigateFile}
           />
@@ -196,7 +196,7 @@ export const MessageBubble = React.memo(function MessageBubble({ sessionId, mess
   );
 }, (prevProps, nextProps) => {
   return (
-    prevProps.sessionId === nextProps.sessionId &&
+    prevProps.sessionKey === nextProps.sessionKey &&
     prevProps.isStreaming === nextProps.isStreaming &&
     prevProps.onNavigateFile === nextProps.onNavigateFile &&
     areMessagesEqual(prevProps.messages, nextProps.messages)

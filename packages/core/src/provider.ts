@@ -1,13 +1,22 @@
 import { AcpClient } from './client/AcpClient';
-import type { ExtMethodHandler, ExtNotificationHandler } from './client/AcpClient';
-import { acpStore, findWorkspaceBySession } from './store/acpStore';
+import { acpStore, findWorkspaceBySessionKey } from './store/acpStore';
 import { sessionStore } from './store/sessionStore';
 import { agentNoticeStore, type AgentNoticeKind } from './store/agentNoticeStore';
-import { reconcileWorkspaceOnConnect } from './actions/sessions';
+import { reconcileWorkspaceOnConnect, cacheAgentConfigOptions } from './actions/sessions';
+import { sessionKey, rawSessionId } from './identity';
+import type { SessionKey } from './identity';
 import type { ToolCallState } from './types';
 import type { AgentConfig } from './types';
-import type { RequestPermissionResponse, ClientCapabilities, ContentBlock } from '@agentclientprotocol/sdk';
 import type { PermissionRequest } from './types';
+import type {
+  RequestPermissionResponse,
+  ClientCapabilities,
+  ContentBlock,
+  SessionInfo,
+} from '@agentclientprotocol/sdk';
+
+/** NUL separator used by {@link SessionKey}; mirrors `identity.ts`. */
+const NUL = '\u0000';
 
 function generateMsgId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -16,14 +25,20 @@ function generateMsgId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 // ---------------------------------------------------------------------------
 // Content chunk batching — reduces React re-render frequency during streaming
 // by accumulating text chunks over a short window and applying them as a
 // single merged update instead of firing on every individual chunk.
 //
-// Batching is scoped PER SESSION: each session owns its own buffer + flush
-// timer, so a busy session running tool calls cannot interrupt another
-// session's accumulation window. See `setupSessionUpdateHandler`.
+// Batching is scoped PER SESSION (composite SessionKey): each session owns its
+// own buffer + flush timer, so a busy session running tool calls cannot
+// interrupt another session's accumulation window — including a different
+// agent that happens to share a raw transport session id. See
+// `setupSessionUpdateHandler`.
 // ---------------------------------------------------------------------------
 
 const BATCH_WINDOW_MS = 16; // ~1 frame at 60 fps — imperceptible delay, aligned with display
@@ -73,6 +88,7 @@ function runningFromUpdateMeta(update: {
   if (m.running === false || m.gjcRunning === false) return false;
   return undefined;
 }
+
 /**
  * Read the canonical GJC event timestamp from a session update's `_meta`.
  *
@@ -98,13 +114,18 @@ function gjcTimestampMsFromMeta(update: {
 /**
  * Route GJC-scoped extension notifications (`gjc/*`) into the core notice store.
  *
- * This is intentionally additive: the composed ext-notification wrapper (see
- * `registerAgent`) still forwards every notification to the host
- * `onExtNotification` handler. Non-`gjc/*` methods are ignored internally.
+ * Host-callable router: the AcpClient does not surface inbound extension
+ * notifications, so the provider no longer auto-wires this. A host that receives
+ * `gjc/*` notifications through its own transport hook calls this to deposit
+ * them in the notice store (owner-scoped via the optional `agentId`).
+ * Non-`gjc/*` methods are ignored. Notices are indexed by composite
+ * {@link SessionKey} so two agents sharing a raw session id keep disjoint
+ * notice histories.
  */
 export function dispatchInternalExtNotification(
   method: string,
   params: Record<string, unknown>,
+  agentId?: string,
 ): void {
   if (!method.startsWith('gjc/')) return;
 
@@ -117,23 +138,31 @@ export function dispatchInternalExtNotification(
       ? methodKind
       : 'unknown';
 
-  agentNoticeStore.getState().addNotice({
-    id: generateMsgId(),
-    method,
-    kind,
-    sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
-    level: typeof params.level === 'string' ? params.level : undefined,
-    phase: typeof params.phase === 'string' ? params.phase : undefined,
-    message: params.message,
-    params,
-    timestamp: Date.now(),
-  });
+  agentNoticeStore.getState().addNotice(
+    {
+      id: generateMsgId(),
+      method,
+      kind,
+      sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
+      level: typeof params.level === 'string' ? params.level : undefined,
+      phase: typeof params.phase === 'string' ? params.phase : undefined,
+      message: params.message,
+      params,
+      timestamp: Date.now(),
+    },
+    agentId,
+  );
 }
 
 export interface MultiAgentProviderOptions {
   agents: AgentConfig[];
-  onExtMethod?: ExtMethodHandler;
-  onExtNotification?: ExtNotificationHandler;
+  /**
+   * Server-proven workspace root discovered during unscoped `session/list`
+   * discovery. Core materializes the workspace bucket directly; this callback
+   * lets the web host PERSIST the root so it survives reloads, WITHOUT core
+   * depending on HTTP. Fired once per unique discovered cwd per discovery pass.
+   */
+  onDiscoveredCwd?: (agentId: string, cwd: string) => void;
 }
 
 export interface MultiAgentProviderInstance {
@@ -143,12 +172,22 @@ export interface MultiAgentProviderInstance {
   getClient(agentId: string): AcpClient | null;
   addAgent(config: AgentConfig): Promise<void>;
   removeAgent(agentId: string): Promise<void>;
+  /**
+   * Authoritative, owner-scoped session deletion. Calls ACP `session/delete`;
+   * after the ack it tombstones the composite `(agentId, rawSessionId)` key
+   * BEFORE local removal, then removes only that composite row + transcript and
+   * runs a bounded full-list verification. The tombstone is filtered in every
+   * reconcile so the session cannot resurrect or cross-delete another agent's
+   * row that shares the raw id. Tombstones are cleared on `removeAgent`/`destroy`.
+   */
+  deleteSession(agentId: string, rawSessionId: string): Promise<void>;
 }
 
-function setupSessionUpdateHandler(client: AcpClient): () => void {
+function setupSessionUpdateHandler(client: AcpClient, agentId: string): () => void {
   // Track the current messageId for each session+role.
   // Only contiguous chunks of the same type reuse an id; intervening messages clear it.
-  const lastMsgIdBySession = new Map<string, Record<string, string>>();
+  // Keyed by composite SessionKey.
+  const lastMsgIdBySession = new Map<SessionKey, Record<string, string>>();
 
   // --- Per-session chunk batching ---
   // Each session owns its own buffer + flush timer, so a busy session's
@@ -173,24 +212,24 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
     timer: ReturnType<typeof setTimeout> | null;
   }
   /** Holds only sessions with pending text to flush; removed after flushing to avoid leaks. */
-  const batchers = new Map<string, SessionBatcher>();
-  const recoveredIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const updatedAtBumpThrottle = new Map<string, number>();
+  const batchers = new Map<SessionKey, SessionBatcher>();
+  const recoveredIdleTimers = new Map<SessionKey, ReturnType<typeof setTimeout>>();
+  const updatedAtBumpThrottle = new Map<SessionKey, number>();
 
   function makeBatchKey(messageId: string, role: string, batchType: 'content' | 'thought'): string {
     return `${messageId}:${role}:${batchType}`;
   }
 
   /** Flush and clear a session's batcher (timer + buffer). No-op when absent. */
-  function flushSessionBatcher(sessionId: string): void {
-    const batcher = batchers.get(sessionId);
+  function flushSessionBatcher(key: SessionKey): void {
+    const batcher = batchers.get(key);
     if (!batcher) return;
     if (batcher.timer) {
       clearTimeout(batcher.timer);
       batcher.timer = null;
     }
     if (batcher.buffer.size === 0) {
-      batchers.delete(sessionId);
+      batchers.delete(key);
       return;
     }
 
@@ -203,18 +242,18 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
         annotations: null,
       };
       if (batch.batchType === 'content') {
-        store.appendContent(sessionId, batch.messageId, batch.role, block, batch.timestampMs);
+        store.appendContent(key, batch.messageId, batch.role, block, batch.timestampMs);
       } else {
-        store.appendThought(sessionId, batch.messageId, batch.role, block, batch.timestampMs);
+        store.appendThought(key, batch.messageId, batch.role, block, batch.timestampMs);
       }
     }
     batcher.buffer.clear();
-    batchers.delete(sessionId);
+    batchers.delete(key);
   }
 
-  function scheduleFlush(sessionId: string, batcher: SessionBatcher): void {
+  function scheduleFlush(key: SessionKey, batcher: SessionBatcher): void {
     if (batcher.timer) return;
-    batcher.timer = setTimeout(() => flushSessionBatcher(sessionId), BATCH_WINDOW_MS);
+    batcher.timer = setTimeout(() => flushSessionBatcher(key), BATCH_WINDOW_MS);
   }
 
   /**
@@ -224,18 +263,23 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
    * flag, and complete any still-active tool calls — a normal turn end
    * finalizes in-flight tools. Distinct from the heartbeat: this is an
    * explicit end-of-turn clear, not a false-idle timeout kill.
+   *
+   * Terminal precedence (highest → lowest): server `_meta.running=false` →
+   * prompt success/cancel → recovered-silence (non-running only). A
+   * server-reported `running=true` is authoritative busy state and is NEVER
+   * cleared by this path; only an explicit `running=false` reaches here.
    */
-  function clearRunningState(sessionId: string): void {
-    const t = recoveredIdleTimers.get(sessionId);
+  function clearRunningState(key: SessionKey): void {
+    const t = recoveredIdleTimers.get(key);
     if (t) {
       clearTimeout(t);
-      recoveredIdleTimers.delete(sessionId);
+      recoveredIdleTimers.delete(key);
     }
     // `_meta.running=false` (or a prompt success) is a NORMAL terminal: any
     // tool call still pending/in_progress is considered completed, not failed.
-    sessionStore.getState().completeActiveToolCalls(sessionId);
-    sessionStore.getState().setIsStreaming(sessionId, false);
-    acpStore.getState().updateSession(sessionId, {
+    sessionStore.getState().completeActiveToolCalls(key);
+    sessionStore.getState().setIsStreaming(key, false);
+    acpStore.getState().updateSession(key, {
       inFlightPrompt: undefined,
       running: false,
       status: 'loaded',
@@ -249,83 +293,82 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
    * storms during fast streaming; the first transition within the window bumps
    * immediately and subsequent ones are coalesced.
    */
-  function bumpUpdatedAt(sessionId: string): void {
+  function bumpUpdatedAt(key: SessionKey): void {
     const now = Date.now();
-    const last = updatedAtBumpThrottle.get(sessionId) ?? 0;
+    const last = updatedAtBumpThrottle.get(key) ?? 0;
     if (now - last < UPDATED_AT_BUMP_MS) return;
-    updatedAtBumpThrottle.set(sessionId, now);
-    acpStore.getState().updateSession(sessionId, { updatedAt: new Date(now).toISOString() });
+    updatedAtBumpThrottle.set(key, now);
+    acpStore.getState().updateSession(key, { updatedAt: new Date(now).toISOString() });
   }
 
-  function updateSessionUpdatedAtIfNewer(sessionId: string, updatedAt: string | undefined): void {
+  function updateSessionUpdatedAtIfNewer(key: SessionKey, updatedAt: string | undefined): void {
     if (!updatedAt) return;
-    const cwd = findWorkspaceBySession(acpStore.getState().workspaces, sessionId);
-    const current = cwd ? acpStore.getState().workspaces.get(cwd)?.sessions.get(sessionId)?.updatedAt : undefined;
+    const cwd = findWorkspaceBySessionKey(acpStore.getState().workspaces, key);
+    const current = cwd ? acpStore.getState().workspaces.get(cwd)?.sessions.get(key)?.updatedAt : undefined;
     if (!current || updatedAt >= current) {
-      acpStore.getState().updateSession(sessionId, { updatedAt });
+      acpStore.getState().updateSession(key, { updatedAt });
     }
   }
 
-  function markRecoveredInFlightActivity(sessionId: string): void {
-    const cwd = findWorkspaceBySession(acpStore.getState().workspaces, sessionId);
-    const meta = cwd ? acpStore.getState().workspaces.get(cwd)?.sessions.get(sessionId) : undefined;
+  function markRecoveredInFlightActivity(key: SessionKey): void {
+    const cwd = findWorkspaceBySessionKey(acpStore.getState().workspaces, key);
+    const meta = cwd ? acpStore.getState().workspaces.get(cwd)?.sessions.get(key) : undefined;
     // Only sessions with an in-flight/recovering payload participate in the
     // heartbeat safety net. A normally-prompted session is cleared by the
     // prompt-response path; a running session discovered via session/list is
     // kept busy by its `running` flag (cleared by `_meta.running=false`).
     if (!meta?.inFlightPrompt) return;
-    sessionStore.getState().setIsStreaming(sessionId, true);
+    sessionStore.getState().setIsStreaming(key, true);
     // Reset the recovered heartbeat on every update (keep-alive): as long as
     // the agent streams progress, the session stays busy and the timer is
     // continually pushed out so it never fires.
-    const existing = recoveredIdleTimers.get(sessionId);
+    const existing = recoveredIdleTimers.get(key);
     if (existing) clearTimeout(existing);
-    recoveredIdleTimers.set(sessionId, setTimeout(() => {
-      recoveredIdleTimers.delete(sessionId);
-      // Sustained silence after the keep-alive window. Do NOT false-idle-kill a
-      // session the server still reports as running — it stays busy until an
-      // explicit terminal signal (`_meta.running=false`, prompt response, or
-      // stopReason) clears it via clearRunningState. Sessions NOT reported
-      // running (e.g. non-GJC agents) use this silence as the clearing fallback.
-      const curCwd = findWorkspaceBySession(acpStore.getState().workspaces, sessionId);
-      const cur = curCwd ? acpStore.getState().workspaces.get(curCwd)?.sessions.get(sessionId) : undefined;
+    recoveredIdleTimers.set(key, setTimeout(() => {
+      recoveredIdleTimers.delete(key);
+      // Sustained silence after the keep-alive window. Recovered-silence clears
+      // ONLY non-running agents: a server-reported `running=true` session stays
+      // busy until an explicit terminal signal (`_meta.running=false`, prompt
+      // response, or stopReason) clears it via clearRunningState.
+      const curCwd = findWorkspaceBySessionKey(acpStore.getState().workspaces, key);
+      const cur = curCwd ? acpStore.getState().workspaces.get(curCwd)?.sessions.get(key) : undefined;
       if (cur?.running === true) return;
-      clearRunningState(sessionId);
+      clearRunningState(key);
     }, RECOVERED_IN_FLIGHT_IDLE_MS));
   }
 
   /**
    * Enqueue a text content/thought chunk for batched processing.
-   * Non-text blocks must be applied directly after calling flushSessionBatcher(sessionId) first
+   * Non-text blocks must be applied directly after calling flushSessionBatcher(key) first
    * to preserve message ordering.
    */
   function enqueueTextChunk(
-    sessionId: string,
+    key: SessionKey,
     messageId: string,
     role: 'agent' | 'user',
     batchType: 'content' | 'thought',
     text: string,
     timestampMs?: number,
   ): void {
-    let batcher = batchers.get(sessionId);
+    let batcher = batchers.get(key);
     if (!batcher) {
       batcher = { buffer: new Map(), timer: null };
-      batchers.set(sessionId, batcher);
+      batchers.set(key, batcher);
     }
-    const key = makeBatchKey(messageId, role, batchType);
-    const existing = batcher.buffer.get(key);
+    const batchKey = makeBatchKey(messageId, role, batchType);
+    const existing = batcher.buffer.get(batchKey);
     if (existing) {
       existing.mergedText += text;
     } else {
-      batcher.buffer.set(key, { messageId, role, batchType, mergedText: text, timestampMs });
+      batcher.buffer.set(batchKey, { messageId, role, batchType, mergedText: text, timestampMs });
     }
-    scheduleFlush(sessionId, batcher);
+    scheduleFlush(key, batcher);
   }
 
   /** Flush all pending text and clear timers during teardown. */
   function destroyAllBatchers(): void {
-    for (const sessionId of [...batchers.keys()]) {
-      flushSessionBatcher(sessionId);
+    for (const key of [...batchers.keys()]) {
+      flushSessionBatcher(key);
     }
     batchers.clear();
     for (const timer of recoveredIdleTimers.values()) clearTimeout(timer);
@@ -333,103 +376,106 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
     updatedAtBumpThrottle.clear();
   }
 
-  function resolveMsgId(sessionId: string, role: string, messageId?: string): string {
+  function resolveMsgId(key: SessionKey, role: string, messageId?: string): string {
     // Chunks with an explicit messageId use it directly and refresh the cache.
     if (messageId) {
-      if (!lastMsgIdBySession.has(sessionId)) lastMsgIdBySession.set(sessionId, {});
-      lastMsgIdBySession.get(sessionId)![role] = messageId;
+      if (!lastMsgIdBySession.has(key)) lastMsgIdBySession.set(key, {});
+      lastMsgIdBySession.get(key)![role] = messageId;
       return messageId;
     }
 
     // Reuse the cached id when a contiguous chunk stream omits messageId.
-    const tracked = lastMsgIdBySession.get(sessionId)?.[role];
+    const tracked = lastMsgIdBySession.get(key)?.[role];
     if (tracked) return tracked;
 
     // No cached id exists; create and cache a new one.
     const newId = generateMsgId();
-    if (!lastMsgIdBySession.has(sessionId)) lastMsgIdBySession.set(sessionId, {});
-    lastMsgIdBySession.get(sessionId)![role] = newId;
+    if (!lastMsgIdBySession.has(key)) lastMsgIdBySession.set(key, {});
+    lastMsgIdBySession.get(key)![role] = newId;
     return newId;
   }
 
-  function clearMsgIdCache(sessionId: string, ...roles: string[]) {
-    const cache = lastMsgIdBySession.get(sessionId);
+  function clearMsgIdCache(key: SessionKey, ...roles: string[]) {
+    const cache = lastMsgIdBySession.get(key);
     if (!cache) return;
     for (const role of roles) delete cache[role];
-    if (Object.keys(cache).length === 0) lastMsgIdBySession.delete(sessionId);
+    if (Object.keys(cache).length === 0) lastMsgIdBySession.delete(key);
   }
 
   const unsubSession = client.onSessionUpdate((notification) => {
-    const { sessionId, update } = notification;
+    const { update } = notification;
+    // Derive the composite owner-exact key from EVERY notification immediately.
+    // The raw transport sessionId is never used as a store key.
+    const key = sessionKey(agentId, notification.sessionId);
     const store = sessionStore.getState();
-    store.ensureSession(sessionId);
+    store.ensureSession(key);
     // Consume the server-reported running flag from this update's `_meta` into
     // SessionMeta.running. `running=true` keeps the session busy (streaming on);
     // `running=false` is a terminal signal cleared via clearRunningState — NOT
     // a false-idle timeout kill.
     const running = runningFromUpdateMeta(update);
     if (running === true) {
-      acpStore.getState().updateSession(sessionId, { running: true });
-      sessionStore.getState().setIsStreaming(sessionId, true);
+      acpStore.getState().updateSession(key, { running: true });
+      sessionStore.getState().setIsStreaming(key, true);
     } else if (running === false) {
-      clearRunningState(sessionId);
-      bumpUpdatedAt(sessionId);
+      clearRunningState(key);
+      bumpUpdatedAt(key);
     }
-    markRecoveredInFlightActivity(sessionId);
+    markRecoveredInFlightActivity(key);
     // Canonical GJC event timestamp (additive; Date.now() fallback for non-GJC).
     const gjcTs = gjcTimestampMsFromMeta(update);
 
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
         // Agent output breaks user/thought chunk continuity.
-        bumpUpdatedAt(sessionId);
-        clearMsgIdCache(sessionId, 'user', 'thought');
+        bumpUpdatedAt(key);
+        clearMsgIdCache(key, 'user', 'thought');
         if ('content' in update && update.content) {
-          const msgId = resolveMsgId(sessionId, 'agent', (update as { messageId?: string }).messageId);
+          const msgId = resolveMsgId(key, 'agent', (update as { messageId?: string }).messageId);
           if (isTextBlock(update.content)) {
-            enqueueTextChunk(sessionId, msgId, 'agent', 'content', update.content.text, gjcTs);
+            enqueueTextChunk(key, msgId, 'agent', 'content', update.content.text, gjcTs);
           } else {
             // Non-text block (e.g. tool_use, tool_result) — flush batched text first
-            flushSessionBatcher(sessionId);
-            store.appendContent(sessionId, msgId, 'agent', update.content, gjcTs);
+            flushSessionBatcher(key);
+            store.appendContent(key, msgId, 'agent', update.content, gjcTs);
           }
         }
         break;
       case 'user_message_chunk':
         // User output breaks agent/thought chunk continuity.
-        bumpUpdatedAt(sessionId);
-        clearMsgIdCache(sessionId, 'agent', 'thought');
+        bumpUpdatedAt(key);
+        clearMsgIdCache(key, 'agent', 'thought');
         if ('content' in update && update.content) {
-          const msgId = resolveMsgId(sessionId, 'user', (update as { messageId?: string }).messageId);
+          const msgId = resolveMsgId(key, 'user', (update as { messageId?: string }).messageId);
           if (isTextBlock(update.content)) {
-            enqueueTextChunk(sessionId, msgId, 'user', 'content', update.content.text, gjcTs);
+            enqueueTextChunk(key, msgId, 'user', 'content', update.content.text, gjcTs);
           } else {
-            flushSessionBatcher(sessionId);
-            store.appendContent(sessionId, msgId, 'user', update.content, gjcTs);
+            flushSessionBatcher(key);
+            store.appendContent(key, msgId, 'user', update.content, gjcTs);
           }
         }
         break;
       case 'agent_thought_chunk':
         // Thought output breaks user/agent chunk continuity.
-        bumpUpdatedAt(sessionId);
-        clearMsgIdCache(sessionId, 'user', 'agent');
+        bumpUpdatedAt(key);
+        clearMsgIdCache(key, 'user', 'agent');
         if ('content' in update && update.content) {
-          const msgId = resolveMsgId(sessionId, 'thought', (update as { messageId?: string }).messageId);
+          const msgId = resolveMsgId(key, 'thought', (update as { messageId?: string }).messageId);
           if (isTextBlock(update.content)) {
-            enqueueTextChunk(sessionId, msgId, 'agent', 'thought', update.content.text, gjcTs);
+            enqueueTextChunk(key, msgId, 'agent', 'thought', update.content.text, gjcTs);
           } else {
-            flushSessionBatcher(sessionId);
-            store.appendThought(sessionId, msgId, 'agent', update.content, gjcTs);
+            flushSessionBatcher(key);
+            store.appendThought(key, msgId, 'agent', update.content, gjcTs);
           }
         }
         break;
       case 'tool_call':
         // Flush any batched text chunks before processing tool call (ordering)
-        bumpUpdatedAt(sessionId);
-        flushSessionBatcher(sessionId);
+        bumpUpdatedAt(key);
+        flushSessionBatcher(key);
         // Tool calls break all role chunk continuity.
-        clearMsgIdCache(sessionId, 'user', 'agent', 'thought');
-        store.upsertToolCall(sessionId, {
+        clearMsgIdCache(key, 'user', 'agent', 'thought');
+        store.upsertToolCall(key, {
           toolCallId: update.toolCallId,
           title: update.title,
           content: update.content || [],
@@ -445,10 +491,10 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
         break;
       case 'tool_call_update':
         // Flush any batched text chunks before processing tool call update (ordering)
-        bumpUpdatedAt(sessionId);
-        flushSessionBatcher(sessionId);
+        bumpUpdatedAt(key);
+        flushSessionBatcher(key);
         // Tool call updates break all role chunk continuity.
-        clearMsgIdCache(sessionId, 'user', 'agent', 'thought');
+        clearMsgIdCache(key, 'user', 'agent', 'thought');
         {
           const updateData: Record<string, unknown> = {};
           if (update.content !== undefined) updateData['content'] = update.content;
@@ -463,31 +509,35 @@ function setupSessionUpdateHandler(client: AcpClient): () => void {
           const gjcSource = gjcSourceFromMeta(update);
           if (gjcSource.sourceToolName !== undefined) updateData['sourceToolName'] = gjcSource.sourceToolName;
           if (gjcSource.sourceToolKind !== undefined) updateData['sourceToolKind'] = gjcSource.sourceToolKind;
-          store.updateToolCall(sessionId, update.toolCallId, updateData as Partial<ToolCallState>);
+          store.updateToolCall(key, update.toolCallId, updateData as Partial<ToolCallState>);
         }
         break;
       case 'plan':
         // Flush any batched text chunks before processing plan (ordering)
-        flushSessionBatcher(sessionId);
+        flushSessionBatcher(key);
         // Plan updates break all role chunk continuity.
-        clearMsgIdCache(sessionId, 'user', 'agent', 'thought');
-        store.setPlan(sessionId, update.entries, gjcTs);
+        clearMsgIdCache(key, 'user', 'agent', 'thought');
+        store.setPlan(key, update.entries, gjcTs);
         break;
       case 'session_info_update': {
         const patch: Record<string, string | undefined> = {};
         if ('title' in update) patch.title = update.title ?? undefined;
-        if (Object.keys(patch).length > 0) acpStore.getState().updateSession(sessionId, patch);
-        if ('updatedAt' in update) updateSessionUpdatedAtIfNewer(sessionId, update.updatedAt ?? undefined);
+        if (Object.keys(patch).length > 0) acpStore.getState().updateSession(key, patch);
+        if ('updatedAt' in update) updateSessionUpdatedAtIfNewer(key, update.updatedAt ?? undefined);
         break;
       }
       case 'usage_update':
-        store.setUsage(sessionId, update);
+        store.setUsage(key, update);
         break;
       case 'config_option_update':
-        store.setConfigOptions(sessionId, update.configOptions);
+        // Bridge to BOTH the per-session config (SessionKey) and the owning
+        // agent's config cache so selector surfaces without a session
+        // (e.g. NewSessionView) stay in sync.
+        store.setConfigOptions(key, update.configOptions);
+        cacheAgentConfigOptions(agentId, update.configOptions);
         break;
       case 'available_commands_update':
-        store.setAvailableCommands(sessionId, update.availableCommands);
+        store.setAvailableCommands(key, update.availableCommands);
         break;
     }
   });
@@ -504,13 +554,23 @@ function buildCapabilities(
   return clientCapabilities;
 }
 
-export function createAcpProvider({ agents, onExtMethod, onExtNotification }: MultiAgentProviderOptions): MultiAgentProviderInstance {
-  const scopedExtMethodHandler = onExtMethod;
-  const scopedExtNotificationHandler = onExtNotification;
+export function createAcpProvider({
+  agents,
+  onDiscoveredCwd,
+}: MultiAgentProviderOptions): MultiAgentProviderInstance {
+  const scopedDiscoveredCwd = onDiscoveredCwd;
   const scopedClientRegistry = new Map<string, AcpClient>();
   const scopedCleanupFns = new Map<string, () => void>();
   let permissionIdCounter = 0;
-  const scopedRecoveringInFlight = new Set<string>();
+  const scopedRecoveringInFlight = new Set<SessionKey>();
+
+  // Owner-scoped delete tombstones, keyed by composite SessionKey. Filtered in
+  // EVERY reconcile (so a deleted session cannot resurrect) and cleared on
+  // removeAgent/destroy. Two agents sharing a raw id keep disjoint tombstones.
+  const tombstones = new Set<SessionKey>();
+  const isTombstoned = (agentId: string, rawSessionId: string): boolean =>
+    tombstones.has(sessionKey(agentId, rawSessionId));
+
   // --- Provider-owned reconnect restore epoch / backoff / dedupe ---
   // Restores are driven ONLY by agent connect/reconnect and workspace
   // hydration — never by arbitrary store mutations — so active-session UI
@@ -544,15 +604,13 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
   function failActiveToolsForAgent(agentId: string): void {
     const state = acpStore.getState();
     const sessStore = sessionStore.getState();
-    const seen = new Set<string>();
     for (const ws of state.workspaces.values()) {
-      for (const meta of ws.sessions.values()) {
-        if (meta.agentId !== agentId || seen.has(meta.id)) continue;
-        seen.add(meta.id);
-        sessStore.failActiveToolCalls(meta.id);
-        sessStore.setIsStreaming(meta.id, false);
+      for (const [key, meta] of ws.sessions) {
+        if (meta.agentId !== agentId) continue;
+        sessStore.failActiveToolCalls(key);
+        sessStore.setIsStreaming(key, false);
         // Clear the locally-tracked in-flight marker over the dead transport.
-        acpStore.getState().updateSession(meta.id, { inFlightPrompt: undefined });
+        acpStore.getState().updateSession(key, { inFlightPrompt: undefined });
       }
     }
   }
@@ -583,35 +641,47 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
   function restoreSessionsForAgent(agentId: string, client: AcpClient): void {
     const state = acpStore.getState();
     for (const ws of state.workspaces.values()) {
-      for (const meta of ws.sessions.values()) {
+      for (const [key, meta] of ws.sessions) {
         if (meta.agentId !== agentId) continue;
         if (meta.status === 'expired' || meta.status === 'unavailable') continue;
         const shouldRestore = meta.loaded || !!meta.inFlightPrompt || meta.running === true;
         if (!shouldRestore) continue;
-        const key = `${agentId}\0${meta.id}`;
+        // The composite SessionKey is the dedupe token (owner-exact).
         if (scopedRecoveringInFlight.has(key)) continue;
         scopedRecoveringInFlight.add(key);
-        void restoreSession(client, meta.id, meta.cwd, key);
+        void restoreSession(client, key, meta.cwd);
       }
     }
   }
 
   /**
-   * On (re)connect: await per-workspace `session/list` reconciliation so the
-   * fresh list (with server-reported `_meta.running` flags) is in the store
-   * BEFORE recovery, then restore every previously loaded session plus every
+   * On (re)connect: run unscoped `session/list` discovery first (materializing
+   * server-proven roots), then reconcile every host-KNOWN workspace as an
+   * honest fallback, then restore every previously loaded session plus every
    * server-reported running session. Reconcile governs active-session selection
-   * (deriveActiveSessionId); this never overrides it.
+   * (deriveActiveSessionKey); this never overrides it.
    */
   async function reconcileAndRestoreAgent(agentId: string, client: AcpClient): Promise<void> {
     const epoch = restoreEpochByAgent.get(agentId) ?? 0;
-    const cwds = [...acpStore.getState().workspaces.keys()];
-    for (const cwd of cwds) {
+    // Snapshot host-known workspaces BEFORE discovery so the fallback reconciles
+    // only what the host already seeded (discovery handles server-proven roots).
+    const knownCwds = [...acpStore.getState().workspaces.keys()];
+
+    // 1. Unscoped paginated discovery (feeds global bucket/move reconcile;
+    //    materializes only server-proven roots, never guesses).
+    if (restoreEpochByAgent.get(agentId) === epoch) {
+      await discoverSessionsGlobal(client, agentId);
+    }
+
+    // 2. Honest known-cwd fallback: refresh/expire each host-known workspace.
+    //    Runs even if discovery was unsupported/ignored so a backend that does
+    //    not honor unscoped semantics still reconciles known workspaces.
+    for (const cwd of knownCwds) {
       // Abandon a restore superseded by a newer reconnect mid-reconcile so a
       // flapping transport cannot pile up concurrent list/load passes.
       if (restoreEpochByAgent.get(agentId) !== epoch) return;
       try {
-        await reconcileWorkspaceOnConnect(client, agentId, cwd);
+        await reconcileWorkspaceOnConnect(client, agentId, cwd, { isTombstoned });
       } catch {
         // reconcileWorkspaceOnConnect is non-throwing (transient failures mark
         // sessions unverified), but guard so one workspace can't abort the rest.
@@ -626,22 +696,63 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
   }
 
   /**
+   * Unscoped paginated `session/list` discovery. Lists with NO cwd filter so
+   * server-proven roots surface regardless of what the host already knows; each
+   * complete list is fed to the global reconcile which buckets every session by
+   * its OWN `s.cwd` and moves existing matching keys into the correct bucket.
+   * Tombstoned sessions are filtered. An empty unscoped result is AMBIGUOUS
+   * (agent has none vs unscoped unsupported): it is NOT fed as a complete list,
+   * so local shells are never mass-expired here — that stays with the honest
+   * per-cwd fallback. Never throws.
+   */
+  async function discoverSessionsGlobal(client: AcpClient, agentId: string): Promise<void> {
+    if (!client.canListSessions()) return;
+    let cursor: string | undefined;
+    const all: SessionInfo[] = [];
+    const discoveredCwds = scopedDiscoveredCwd ? new Set<string>() : null;
+    try {
+      do {
+        const res = await client.listSessions(cursor, undefined);
+        all.push(...res.sessions);
+        if (discoveredCwds) {
+          for (const s of res.sessions) {
+            if (typeof s.cwd === 'string' && s.cwd) discoveredCwds.add(s.cwd);
+          }
+        }
+        cursor = res.nextCursor ?? undefined;
+      } while (cursor);
+    } catch {
+      // Backend ignored unscoped semantics or was unreachable: preserve the
+      // honest known-cwd fallback and do not guess roots.
+      return;
+    }
+    // Report server-proven roots so the web host can persist them without core
+    // depending on HTTP.
+    if (scopedDiscoveredCwd && discoveredCwds) {
+      for (const cwd of discoveredCwds) scopedDiscoveredCwd(agentId, cwd);
+    }
+    if (all.length === 0) return;
+    acpStore.getState().reconcileSessionsGlobal(all, agentId, null, { isTombstoned });
+  }
+
+  /**
    * Capability-safe re-attachment after a reconnect. `session/load` is preferred
    * so the agent replays authoritative history before we reattach; `resume` is
    * the fallback when load is unsupported. Streaming is primed only for sessions
    * reported as running/in-flight, and terminal `_meta.running=false` clears it.
    */
-  async function restoreSession(client: AcpClient, sessionId: string, cwd: string, key: string): Promise<void> {
-    sessionStore.getState().ensureSession(sessionId);
+  async function restoreSession(client: AcpClient, key: SessionKey, cwd: string): Promise<void> {
+    const sid = rawSessionId(key);
+    sessionStore.getState().ensureSession(key);
     const metaBeforeRestore = (() => {
-      const cwdBeforeRestore = findWorkspaceBySession(acpStore.getState().workspaces, sessionId);
+      const cwdBeforeRestore = findWorkspaceBySessionKey(acpStore.getState().workspaces, key);
       return cwdBeforeRestore
-        ? acpStore.getState().workspaces.get(cwdBeforeRestore)?.sessions.get(sessionId)
+        ? acpStore.getState().workspaces.get(cwdBeforeRestore)?.sessions.get(key)
         : undefined;
     })();
     const shouldPrimeStreaming = !!metaBeforeRestore?.inFlightPrompt || metaBeforeRestore?.running === true;
-    sessionStore.getState().setIsStreaming(sessionId, shouldPrimeStreaming);
-    acpStore.getState().updateSession(sessionId, {
+    sessionStore.getState().setIsStreaming(key, shouldPrimeStreaming);
+    acpStore.getState().updateSession(key, {
       status: 'recovering',
       disabledReason: 'Restoring session after reconnect',
     });
@@ -651,21 +762,21 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
       // so a stale/partial local store is replaced before reattaching to the
       // still-running stream; fall back to resume only when load is unsupported.
       if (client.canLoadSession()) {
-        sessionStore.getState().resetSession(sessionId);
-        await client.loadSession(sessionId, cwd);
+        sessionStore.getState().resetSession(key);
+        await client.loadSession(sid, cwd);
       } else if (client.canResumeSession()) {
-        await client.resumeSession(sessionId, cwd);
+        await client.resumeSession(sid, cwd);
       } else {
         throw new Error('Agent cannot load or resume running sessions after reconnect');
       }
-      acpStore.getState().updateSession(sessionId, {
+      acpStore.getState().updateSession(key, {
         loaded: true,
         status: 'loaded',
         disabledReason: undefined,
       });
     } catch (err) {
-      sessionStore.getState().setIsStreaming(sessionId, false);
-      acpStore.getState().updateSession(sessionId, {
+      sessionStore.getState().setIsStreaming(key, false);
+      acpStore.getState().updateSession(key, {
         status: 'unavailable',
         disabledReason: err instanceof Error ? err.message : 'Failed to restore running session after reconnect',
       });
@@ -677,53 +788,108 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
     }
   }
 
-  function scopedSetupPermissionHandler(client: AcpClient): void {
+  function scopedSetupPermissionHandler(client: AcpClient, agentId: string): void {
     client.setPermissionHandler((req) => {
       const sessStore = sessionStore.getState();
-      const sessionId = req.sessionId;
+      // Derive the composite owner-exact key from the request immediately.
+      const key = sessionKey(agentId, req.sessionId);
       // Route to the session OWNER only (keyed per-session, never broadcast).
-      const ownerCwd = findWorkspaceBySession(acpStore.getState().workspaces, sessionId);
+      const ownerCwd = findWorkspaceBySessionKey(acpStore.getState().workspaces, key);
       return new Promise<RequestPermissionResponse>((resolve) => {
         // Clear the provider-state flag only when no further permission request
         // remains pending for this session.
         const clearProviderFlag = (): void => {
           const remaining =
-            sessionStore.getState().sessions.get(sessionId)?.pendingPermissions.length ?? 0;
+            sessionStore.getState().sessions.get(key)?.pendingPermissions.length ?? 0;
           if (remaining === 0 && ownerCwd) {
-            acpStore.getState().updateSession(sessionId, { hasPendingPermission: false });
+            acpStore.getState().updateSession(key, { hasPendingPermission: false });
           }
         };
         const permissionReq: PermissionRequest = {
           id: `perm_${++permissionIdCounter}`,
-          sessionId,
+          sessionId: req.sessionId,
           toolCall: req.toolCall,
           options: req.options,
           resolve: (optionId: string) => {
-            sessStore.removePermissionRequest(sessionId, permissionReq.id);
+            sessStore.removePermissionRequest(key, permissionReq.id);
             clearProviderFlag();
             resolve({ outcome: { outcome: 'selected', optionId } });
           },
           reject: () => {
-            sessStore.removePermissionRequest(sessionId, permissionReq.id);
+            sessStore.removePermissionRequest(key, permissionReq.id);
             clearProviderFlag();
             resolve({ outcome: { outcome: 'cancelled' } });
           },
         };
         // NEVER silently drop a backend-originated request: always surface it so
         // a dialog can render, even for sessions the client does not yet know.
-        sessStore.ensureSession(sessionId);
-        sessStore.addPermissionRequest(sessionId, permissionReq);
+        sessStore.ensureSession(key);
+        sessStore.addPermissionRequest(key, permissionReq);
         // Connected to provider state: flag the OWNING session so provider-level
         // subscribers render a dialog indicator (unknown sessions still surface
         // above but carry no owner to flag).
         if (ownerCwd) {
-          acpStore.getState().updateSession(sessionId, {
+          acpStore.getState().updateSession(key, {
             hasPendingPermission: true,
             updatedAt: new Date().toISOString(),
           });
         }
       });
     });
+  }
+
+  /**
+   * Bounded full-list verification after an ACP delete ack. Confirms the agent
+   * no longer echoes the id. Best-effort and NEVER fails the delete: a stale
+   * echo warns but stays success (the tombstone filters it); an unsupported or
+   * failing list treats the ack as authoritative.
+   */
+  async function verifyDeletion(client: AcpClient, agentId: string, rawId: string): Promise<void> {
+    if (!client.canListSessions()) return; // unsupported → ack authoritative
+    for (const delay of [250, 1000, 4000]) {
+      await sleep(delay);
+      try {
+        // Unscoped full list (the deleted session could be in any cwd).
+        let cursor: string | undefined;
+        let stillEchoed = false;
+        do {
+          const res = await client.listSessions(cursor, undefined);
+          if (res.sessions.some((s) => s.sessionId === rawId)) {
+            stillEchoed = true;
+            break;
+          }
+          cursor = res.nextCursor ?? undefined;
+        } while (cursor);
+        if (!stillEchoed) return; // confirmed gone
+        // Stale echo: warn but stay success (tombstone filters it on reconcile).
+        console.warn(
+          `[acp] session ${rawId} still echoed by agent ${agentId} after delete; tombstoned locally`,
+        );
+      } catch {
+        // List failed: treat the ACP delete ack as authoritative.
+        return;
+      }
+    }
+    // Retries exhausted with a persistent stale echo: already warned; the
+    // tombstone keeps it filtered. The delete remains a success.
+  }
+
+  async function deleteSession(agentId: string, rawSessionId: string): Promise<void> {
+    const client = scopedClientRegistry.get(agentId) ?? null;
+    if (!client) throw new Error(`Agent ${agentId} not found`);
+    const key = sessionKey(agentId, rawSessionId);
+    // Authoritative ACP delete. Throws if unsupported/offline so the UI surfaces
+    // an explicit error instead of faking OK.
+    await client.deleteSession(rawSessionId);
+    // Ack received: tombstone the composite key BEFORE local removal so a later
+    // reconcile cannot resurrect it (filtered owner-aware in every reconcile).
+    tombstones.add(key);
+    // Remove ONLY this composite row + transcript. Never touches another agent's
+    // row even if it shares the raw id (tombstone + stores are owner-scoped).
+    acpStore.getState().removeSession(key);
+    sessionStore.getState().removeSession(key);
+    // Bounded verification (best-effort, never fails the delete).
+    await verifyDeletion(client, agentId, rawSessionId);
   }
 
   function registerAgent(config: AgentConfig): void {
@@ -739,20 +905,18 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
       // /api/workspaces has hydrated the store — reconcile every workspace from
       // ACP `session/list`. Browser storage is never a session source.
       if (status === 'connected') {
-        // Reconcile every workspace from a fresh ACP `session/list` (with
-        // server-reported `_meta.running` flags) BEFORE restoring loaded/running
-        // sessions. Scheduled under a per-agent epoch with reconnect backoff
-        // (see scheduleRestoreForAgent) so a flapping transport cannot churn
-        // restore storms; fire-and-forget here since the status handler is sync.
-        // Reconcile governs active-session selection (deriveActiveSessionId);
-        // this never overrides it.
+        // Discovery + reconcile + restore, scheduled under a per-agent epoch
+        // with reconnect backoff (see scheduleRestoreForAgent) so a flapping
+        // transport cannot churn restore storms; fire-and-forget here since the
+        // status handler is sync. Reconcile governs active-session selection
+        // (deriveActiveSessionKey); this never overrides it.
         scheduleRestoreForAgent(config.id, client);
       } else if (status === 'disconnected') {
         // Release this agent's restore guard so its sessions can be re-restored
-        // on the next connect. (Keyed by agentId so a multi-agent provider never
-        // clears another agent's guard.)
+        // on the next connect. (Keyed by composite SessionKey so a multi-agent
+        // provider never clears another agent's guard.)
         for (const k of [...scopedRecoveringInFlight]) {
-          if (k.startsWith(`${config.id}\0`)) scopedRecoveringInFlight.delete(k);
+          if (k.startsWith(`${config.id}${NUL}`)) scopedRecoveringInFlight.delete(k);
         }
         // Arm exponential backoff for the next reconnect so a flapping transport
         // does not immediately re-drive a restore storm.
@@ -765,24 +929,11 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
       }
     });
 
-    // Session update handler
-    const unsubSession = setupSessionUpdateHandler(client);
+    // Session update handler (owner-scoped via config.id).
+    const unsubSession = setupSessionUpdateHandler(client, config.id);
 
-    // Permission handler
-    scopedSetupPermissionHandler(client);
-
-    // Extension handlers
-    if (scopedExtMethodHandler) {
-      client.setExtMethodHandler(scopedExtMethodHandler);
-    }
-    // Composed ext-notification handler: route GJC-scoped (`gjc/*`) notifications
-    // into the internal notice store, then ALWAYS forward to the host handler.
-    // Host delivery is never swallowed — existing onExtNotification behavior is
-    // preserved.
-    client.setExtNotificationHandler((method, params) => {
-      dispatchInternalExtNotification(method, params);
-      scopedExtNotificationHandler?.(method, params);
-    });
+    // Permission handler (owner-scoped via config.id).
+    scopedSetupPermissionHandler(client, config.id);
 
     scopedCleanupFns.set(config.id, () => {
       unsubStatus();
@@ -827,7 +978,7 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
           }
         }
         if (!client.capabilities?.sessionCapabilities?.list) continue;
-        await reconcileWorkspaceOnConnect(client, agentId, cwd);
+        await reconcileWorkspaceOnConnect(client, agentId, cwd, { isTombstoned });
         restoreSessionsForAgent(agentId, client);
       }
     })();
@@ -916,6 +1067,11 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
       scopedCleanupFns.delete(agentId);
     }
 
+    // Clear this agent's owner-scoped tombstones (the store drops its sessions).
+    for (const k of [...tombstones]) {
+      if (k.startsWith(`${agentId}${NUL}`)) tombstones.delete(k);
+    }
+
     acpStore.getState().removeAgent(agentId);
   }
 
@@ -930,6 +1086,7 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
       for (const [, cleanup] of scopedCleanupFns) cleanup();
       scopedCleanupFns.clear();
       scopedRecoveringInFlight.clear();
+      tombstones.clear();
       restoreAttemptsByAgent.clear();
       restoreEpochByAgent.clear();
       for (const [, client] of scopedClientRegistry) client.disconnect();
@@ -940,5 +1097,6 @@ export function createAcpProvider({ agents, onExtMethod, onExtNotification }: Mu
     getClient: (agentId: string) => scopedClientRegistry.get(agentId) ?? null,
     addAgent,
     removeAgent,
+    deleteSession,
   };
 }

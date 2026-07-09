@@ -157,12 +157,24 @@ export const enUS = {
 
   // Settings
   'settings.title': 'Settings',
+  'settings.openSettings': 'Settings',
   'settings.theme': 'Theme',
   'settings.themeDark': 'Dark',
   'settings.themeLight': 'Light',
   'settings.language': 'Language',
   'settings.agentSettings': 'Agent settings',
   'settings.workspacePicker': 'Workspace picker',
+
+  // SettingsView
+  'settingsView.title': 'Settings',
+  'settingsView.back': 'Back',
+  'settingsView.sectionAppearance': 'Appearance',
+  'settingsView.theme': 'Theme',
+  'settingsView.themeDark': 'Dark',
+  'settingsView.themeLight': 'Light',
+  'settingsView.language': 'Language',
+  'settingsView.langEnglish': 'English',
+  'settingsView.langChinese': '中文',
 
   // Sidebar
   'sidebar.noWorkspace': 'Select a workspace',
@@ -195,6 +207,11 @@ export const enUS = {
   'skillView.searchAriaLabel': 'Search skills',
   'skillView.empty': 'No skills available',
   'skillView.noMatch': 'No matching skills',
+  'skillView.loading': 'Loading skills…',
+  'skillView.loadError': 'Failed to load skills',
+  'skillView.userScope': 'User Skills',
+  'skillView.userScopeAriaLabel': 'User skills',
+  'skillView.projectScopeAriaLabel': '{{cwd}} skills',
   'skillView.pin': 'Pin skill',
   'skillView.unpin': 'Unpin skill',
   // Activity (derived session status) — 13 distinct states

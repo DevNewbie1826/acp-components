@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { MenuFoldOutlined, MenuUnfoldOutlined, CloseOutlined } from '@ant-design/icons';
-import type { SessionId } from '@acp-components/core';
+import type { SessionKey } from '@acp-components/core';
 import { useAcpStore } from '../../hooks/useAcpStore';
 import { useFileTree } from '../../hooks/useFileTree';
 import { useFileViewer } from '../../hooks/useFileViewer';
@@ -39,8 +39,8 @@ export interface SessionViewTab {
 }
 
 export interface SessionViewProps {
-  /** Active session id — passed through to the built-in ChatView */
-  sessionId: SessionId | null;
+  /** Active session key (branded) — passed through to the built-in ChatView */
+  sessionKey: SessionKey | null;
   /** Host-injected tabs (terminal, diff, etc.). Appear after the built-ins. */
   tabs?: SessionViewTab[];
   /** Controlled active tab id. Defaults to 'files'. */
@@ -69,11 +69,11 @@ export const SESSION_VIEW_TAB_FILES = 'files';
 // ---------------------------------------------------------------------------
 
 /** Derive the cwd of the workspace holding the active session, if any. */
-function useActiveCwd(sessionId: SessionId | null): string | null {
+function useActiveCwd(sessionKey: SessionKey | null): string | null {
   return useAcpStore((s) => {
-    if (!sessionId) return null;
+    if (!sessionKey) return null;
     for (const [cwd, ws] of s.workspaces) {
-      if (ws.sessions.has(sessionId)) return cwd;
+      if (ws.sessions.has(sessionKey)) return cwd;
     }
     return null;
   });
@@ -166,7 +166,7 @@ function FilesTabBody({ cwd, onNavigate }: FilesTabBodyProps) {
 // ---------------------------------------------------------------------------
 
 export function SessionView({
-  sessionId,
+  sessionKey,
   tabs,
   activeTabId,
   onActiveTabChange,
@@ -180,7 +180,7 @@ export function SessionView({
   className,
 }: SessionViewProps) {
   const { t } = useI18n();
-  const cwd = useActiveCwd(sessionId);
+  const cwd = useActiveCwd(sessionKey);
   const { openFile: navigateFile } = useFileViewer();
 
   // ── Panel expansion (controlled + default) ──────────────────────────
@@ -307,7 +307,7 @@ export function SessionView({
         >
           {isOpen ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />}
         </button>
-        <ChatView sessionId={sessionId} onNavigateFile={navigateFile} />
+        <ChatView sessionKey={sessionKey} onNavigateFile={navigateFile} />
       </div>
 
       {/* ── Right: collapsible tabbed panel ──────────────────────────── */}

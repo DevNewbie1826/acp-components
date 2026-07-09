@@ -152,13 +152,6 @@ function App() {
         <AcpProvider
           agents={resolvedAgents}
           theme="dark"
-          onExtMethod={async (method, params) => {
-            console.log(`[ext-method] agent → client: ${method}`, params);
-            throw new Error(`Unknown extension method: ${method}`);
-          }}
-          onExtNotification={(method, params) => {
-            console.log(`[ext-notification] agent → client: ${method}`, params);
-          }}
         >
           <AppInner agentsOpen={agentsOpen} onCloseAgents={() => setAgentsOpen(false)} />
         </AcpProvider>
